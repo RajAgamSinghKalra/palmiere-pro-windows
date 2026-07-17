@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <header><h1>Palmier Pro</h1><span id="connection" class="badge">Offline</span></header>
+    <section>
+      <label for="token">Pairing token</label>
+      <input id="token" type="password" autocomplete="off" placeholder="Paste the service token">
+      <div class="actions"><button id="connect">Connect</button><button id="disconnect" class="secondary">Disconnect</button></div>
+    </section>
+    <section>
+      <h2>Live context</h2>
+      <dl>
+        <div><dt>Project</dt><dd id="project">None</dd></div>
+        <div><dt>Sequence</dt><dd id="sequence">None</dd></div>
+        <div><dt>Playhead</dt><dd id="playhead">0</dd></div>
+        <div><dt>Revision</dt><dd id="revision">0</dd></div>
+      </dl>
+    </section>
+    <p id="message" role="status">Start the Palmier Windows service, then pair this panel.</p>
+  </main>
+  <script src="dist/index.js"></script>
+</body>
+</html>

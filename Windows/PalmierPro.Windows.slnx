@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="PalmierPro.Service/PalmierPro.Service.csproj" />
+  <Project Path="PalmierPro.Service.Tests/PalmierPro.Service.Tests.csproj" />
+</Solution>

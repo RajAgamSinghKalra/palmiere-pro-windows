@@ -1,81 +1,127 @@
-<div align="center">
+# Palmiere Pro Windows
 
-# Palmier Pro
+Palmiere Pro Windows is an experimental Windows and Adobe Premiere Pro fork of [Palmier Pro](https://github.com/palmier-io/palmier-pro). It keeps the upstream macOS source intact and adds a Windows-native localhost MCP service plus an Adobe Premiere UXP panel under [`Windows/`](Windows/).
 
-**The video editor built for AI.**
+> **Status: early alpha.** The localhost connection, live Premiere context, revision-safe mutations, local-file import, logging, and a small set of timeline operations work. The original compatibility tool names are registered, but most Premiere adapters are not implemented yet. An unavailable operation returns `capability_not_implemented`; it is never reported as successful.
 
-<a href="https://github.com/palmier-io/palmier-pro/releases/latest/download/PalmierPro.dmg">
-  <img src="./assets/macos-badge.png" alt="Download Palmier Pro for macOS" width="180" />
-</a>
+## Supported configuration
 
-<sub><i>Requires macOS 26 (Tahoe) on Apple Silicon</i></sub>
+- Windows 11
+- Adobe Premiere Pro 26.3 or newer
+- Adobe UXP Developer Tool 2.2 or newer for loading the development plugin
+- .NET 10 SDK
+- Node.js 20 or newer
 
-<a href="https://x.com/Palmier_io"><img src="https://img.shields.io/badge/Follow-%40Palmier__io-000000?style=flat&logo=x&logoColor=white" alt="Follow on X" /></a>
-<a href="https://discord.com/invite/SMVW6pKYmg"><img src="https://img.shields.io/badge/Join-Discord-5865F2?style=flat&logo=discord&logoColor=white" alt="Join Discord" /></a>
-<a href="https://www.ycombinator.com/companies/palmier"><img src="https://img.shields.io/badge/Y%20Combinator-S24-orange" alt="Y Combinator S24" /></a>
-<br />
-<a href="https://trendshift.io/repositories/41342?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-41342" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/41342" alt="palmier-io%2Fpalmier-pro | Trendshift" width="250" height="55"/></a>
+The UXP manifest enforces Premiere `26.3.0` as its minimum host version. The .NET project uses a Windows 10 API target for runtime compatibility, but Premiere 26.3 determines the supported Windows 11 requirement.
 
-<p>
-  <strong>English</strong> ·
-  <a href="docs/readme/README.es.md">Español</a> ·
-  <a href="docs/readme/README.zh-CN.md">简体中文</a> ·
-  <a href="docs/readme/README.zh-TW.md">繁體中文</a> ·
-  <a href="docs/readme/README.ja.md">日本語</a> ·
-  <a href="docs/readme/README.ko.md">한국어</a> ·
-  <a href="docs/readme/README.vi.md">Tiếng Việt</a> ·
-  <a href="docs/readme/README.hi.md">हिन्दी</a> ·
-  <a href="docs/readme/README.bn.md">বাংলা</a> ·
-  <a href="docs/readme/README.ar.md">العربية</a> ·
-  <a href="docs/readme/README.it.md">Italiano</a> ·
-  <a href="docs/readme/README.pt-BR.md">Português (Brasil)</a> ·
-  <a href="docs/readme/README.fr.md">Français</a> ·
-  <a href="docs/readme/README.ru.md">Русский</a> ·
-  <a href="docs/readme/README.tr.md">Türkçe</a>
-</p>
+## What changed from upstream
 
-</div>
+The original Swift/macOS editor remains in `Sources/`, `Metal/`, `Plugins/`, and `Tests/`. This fork adds the following Windows-specific implementation:
 
-<img src="./assets/palmier-ui.png" alt="Palmier Pro UI" width="900" />
+| Change | Location | Purpose |
+| --- | --- | --- |
+| Local Windows service | `Windows/PalmierPro.Service/` | Hosts MCP, the Premiere bridge, local status UI, SQLite state, pairing, staging, plugins, and structured logs. |
+| Premiere UXP panel | `Windows/PalmierPro.Premiere/` | Runs inside Premiere, reads the active project and sequence, and executes supported Premiere operations. |
+| Service tests | `Windows/PalmierPro.Service.Tests/` | Tests context revisions, stale-state behavior, and structured logging/redaction. |
+| Windows solution | `Windows/PalmierPro.Windows.slnx` | Builds the .NET service and tests. |
+| Build/run helpers | `Windows/scripts/` | Builds, runs, and prints the per-user pairing token. |
+| Windows build exclusions | `.gitignore` | Excludes .NET output, Node dependencies, generated UXP output, and local runtime data. |
+| Minimum Premiere version | `Windows/PalmierPro.Premiere/manifest.json` | Requires Premiere 26.3 or newer. |
 
----
+The fork does not replace Premiere with the upstream standalone editor. Premiere remains the editing interface; the local service makes its documented UXP capabilities available to MCP clients.
 
-Palmier Pro is an open source video editor for Mac. You and your agent can generate and edit videos together inside the timeline.
+## Architecture
 
-### Swift-native video editor
+The Adobe technology is **UXP** (Unified Extensibility Platform), not UDP or UXD.
 
-We built Palmier Pro from scratch with Swift. The north star is Premiere Pro, with our take on integrating AI into the workflow.
+```mermaid
+flowchart LR
+    Agent["Codex, Claude Code, Cursor, or another local MCP client"]
+    MCP[".NET 10 localhost service<br/>127.0.0.1:19789/mcp"]
+    Bridge["Authenticated WebSocket bridge<br/>127.0.0.1:19790/bridge"]
+    UXP["TypeScript UXP panel"]
+    Premiere["Adobe Premiere Pro 26.3+"]
 
-### Built-in Generative AI
-
-Generate videos and images with SOTA models like Seedance, Kling, Nano Banana Pro inside the timeline editor.
-
-### Integrates with your agents
-
-Connects your Claude/Codex/Cursor via MCP, or use the in-app agent to work on the same project together.
-
-## MCP server
-
-When the app is open, it exposes an MCP server at `http://127.0.0.1:19789/mcp` via HTTP. To connect:
-
-**Claude Code**
-```bash
-claude mcp add --transport http palmier-pro http://127.0.0.1:19789/mcp
+    Agent <-->|"Streamable HTTP MCP"| MCP
+    MCP <-->|"compact snapshots, deltas, commands"| Bridge
+    Bridge <-->|"palmier.v1 + pairing token"| UXP
+    UXP <-->|"documented Premiere UXP APIs"| Premiere
 ```
 
-**Codex**
-```bash
-codex mcp add palmier-pro --url http://127.0.0.1:19789/mcp
+The UXP panel observes the active project, sequence, tracks, clips, selection, and playhead. It sends compact JSON snapshots to the service rather than media frames. The service maintains a monotonic revision, returns deltas, and rejects mutations based on stale revisions.
+
+Both listeners bind to loopback only. Remote devices cannot connect directly. Local MCP clients do not need an inference-provider API key. The Premiere bridge does require a random per-user pairing token, protected at rest with Windows DPAPI.
+
+## Build
+
+From PowerShell:
+
+```powershell
+git clone https://github.com/RajAgamSinghKalra/palmiere-pro-windows.git
+cd "palmiere-pro-windows\Windows"
+.\scripts\build.ps1
 ```
 
-**Cursor**
+The build script runs the .NET tests, installs UXP dependencies, type-checks the panel, and creates `PalmierPro.Premiere/dist/index.js`.
 
-The easiest way is go inside the app `Help` -> `MCP Instructions` -> `Install in Cursor`, or install manually by adding this to `~/.cursor/mcp.json`:
+## Run on localhost
 
+1. Start the service:
+
+   ```powershell
+   cd "Windows"
+   .\scripts\run-service.ps1
+   ```
+
+2. Verify the local status page at [http://127.0.0.1:19789](http://127.0.0.1:19789). The health endpoint is `http://127.0.0.1:19789/health`.
+
+3. In another PowerShell window, print the pairing token:
+
+   ```powershell
+   cd "Windows"
+   .\scripts\get-pairing-token.ps1
+   ```
+
+4. Open Adobe UXP Developer Tool, select **Add Plugin**, and choose:
+
+   ```text
+   Windows\PalmierPro.Premiere\manifest.json
+   ```
+
+5. With Premiere 26.3+ running, select **Load** in UXP Developer Tool. In Premiere, open **Window > UXP Plugins > Palmier Pro**.
+
+6. Paste the pairing token into the Palmier Pro panel and select **Connect**. The panel should show **Online**.
+
+The token is generated once per Windows user and stored at `%LOCALAPPDATA%\PalmierPro\bridge.token` in DPAPI-protected form. Do not commit or share the printed token.
+
+## Connect a local MCP client
+
+The Streamable HTTP endpoint is:
+
+```text
+http://127.0.0.1:19789/mcp
 ```
+
+### Codex
+
+```powershell
+codex mcp add palmier-pro-windows --url http://127.0.0.1:19789/mcp
+```
+
+### Claude Code
+
+```powershell
+claude mcp add --transport http palmier-pro-windows http://127.0.0.1:19789/mcp
+```
+
+### Cursor
+
+Add this to the user's Cursor MCP configuration:
+
+```json
 {
   "mcpServers": {
-    "palmier-pro": {
+    "palmier-pro-windows": {
       "type": "http",
       "url": "http://127.0.0.1:19789/mcp"
     }
@@ -83,51 +129,107 @@ The easiest way is go inside the app `Help` -> `MCP Instructions` -> `Install in
 }
 ```
 
-**Claude Desktop**
+Browser-hosted ChatGPT cannot directly reach a private loopback address. A separately configured secure tunnel or a local MCP-capable host is required for that scenario; this repository does not currently bundle or automatically configure such a tunnel.
 
-We bundle a [mcpb](https://github.com/modelcontextprotocol/mcpb) with the app that allows a one click install Desktop Extension on Claude Desktop. Go to `Help` -> `MCP Instructions` -> `Install in Claude Desktop`
+## Implemented MCP behavior
 
-## FAQ
+Core tools currently exposed:
 
-**Is Palmier Pro fully open source?**
+- `get_context`
+- `get_context_delta`
+- `apply_timeline_operations`
+- `get_capabilities`
+- `stage_asset`
+- `plugin_search`
+- `plugin_inspect`
 
-The video editor (without the generative AI features) is fully open source. The MCP server and the agent chat are also open source. The only thing that is closed source is the generative AI processing.
+Implemented Premiere behavior currently includes:
 
-**Is it free?**
+- Active project and active sequence snapshots
+- Compact video/audio track and clip digests
+- Selection and playhead tracking
+- Revision and delta tracking
+- Stale-revision rejection and mutation dry runs
+- `set_playhead`
+- Transaction-based video and audio track renaming
+- Local-file import through the `import_media` compatibility alias
+- Local-path and HTTPS asset staging with SHA-256 descriptions
 
-The editor is free. You can download it with no login required, and use it as a video editor like CapCut or Adobe Premiere. You can also use the MCP server for free, and start experimenting using Claude Code/Desktop or Cursor to interact with your timeline editor.
+The service also publishes 45 upstream compatibility aliases, including project, timeline, media, captions, color, effects, audio, generation, and export names. Registration is not parity: any alias without a Premiere adapter returns `capability_not_implemented`.
 
-Generative AI features require login and subscription.
+Current important limitations:
 
-**What platforms does it support?**
+- Most compatibility adapters are placeholders.
+- `set_project_settings` is registered but is not implemented.
+- Automatic frame inspection, transcript indexing, Hindi ASR, generation providers, plugin installation, packaging, and a ChatGPT tunnel are planned rather than shipped.
+- Plugin discovery exists, and Wasmtime is included as a runtime dependency, but signed installation and sandbox execution are not complete.
+- The panel never sends frames or media bytes unsolicited.
 
-macOS 26 (Tahoe) on Apple Silicon only.
+## Local data and security
 
-See [FAQ.md](FAQ.md) for more.
+Runtime data is stored per user:
 
-## Development
+```text
+%LOCALAPPDATA%\PalmierPro\
+  bridge.token
+  data\palmier.db
+  logs\
+  plugins\
+  staging\
+```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md)
+Security properties implemented in this fork:
 
-## Community &amp; Support
+- Both HTTP and WebSocket listeners accept loopback traffic only.
+- The WebSocket requires the `palmier.v1` protocol and a 256-bit pairing token.
+- Pairing tokens use constant-time comparison and Windows DPAPI at rest.
+- Mutations require the revision most recently read by the agent.
+- HTTPS and local staged assets have a configurable 4 GiB limit and are hashed.
+- Logs redact pairing tokens, authorization values, passwords, cookies, and token-shaped secrets.
 
-- **Discord:** Join the community on **[Discord](https://discord.com/invite/SMVW6pKYmg)**.
-- **Twitter / X:** Follow **[@Palmier_io](https://x.com/Palmier_io)** for updates and announcements.
-- **Instagram:** Follow [@palmier.io](https://www.instagram.com/palmier.io) 
-- **Feedback &amp; Support:** Create a [Github Issue](https://github.com/palmier-io/palmier-pro/issues) or email us at founders@palmier.io
+## Logging and debugging
 
-## Star History
+Service logs are JSON Lines files under:
 
-<a href="https://www.star-history.com/?repos=palmier-io%2Fpalmier-pro&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=palmier-io/palmier-pro&type=date&theme=dark&legend=top-left&sealed_token=noeYrwWrpHCjd3KdAoj1jK1SLWKED61qQxKmx0oIh1oFzShl6A_eSw-ABZEgU2tm7WymnOSjnRltpeY01CPYhh6TN2aBTS9gH9Op0wMbGe1YW2J10xzGfjOtSir7GL-Nm80Wt1TCZ3bqjICSdSPQCQosZOTax4zLC_wNXYWunWmKvtcclfTbvWTd08AF" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=palmier-io/palmier-pro&type=date&legend=top-left&sealed_token=noeYrwWrpHCjd3KdAoj1jK1SLWKED61qQxKmx0oIh1oFzShl6A_eSw-ABZEgU2tm7WymnOSjnRltpeY01CPYhh6TN2aBTS9gH9Op0wMbGe1YW2J10xzGfjOtSir7GL-Nm80Wt1TCZ3bqjICSdSPQCQosZOTax4zLC_wNXYWunWmKvtcclfTbvWTd08AF" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=palmier-io/palmier-pro&type=date&legend=top-left&sealed_token=noeYrwWrpHCjd3KdAoj1jK1SLWKED61qQxKmx0oIh1oFzShl6A_eSw-ABZEgU2tm7WymnOSjnRltpeY01CPYhh6TN2aBTS9gH9Op0wMbGe1YW2J10xzGfjOtSir7GL-Nm80Wt1TCZ3bqjICSdSPQCQosZOTax4zLC_wNXYWunWmKvtcclfTbvWTd08AF" />
- </picture>
-</a>
+```text
+%LOCALAPPDATA%\PalmierPro\logs
+```
 
-## License
+They rotate at 5 MiB and retain the 14 newest files. The UXP panel writes daily `palmier-panel-YYYYMMDD.jsonl` files under its persistent plugin-data directory, normally:
 
-Copyright (C) 2026 Palmier, Inc.
+```text
+%APPDATA%\Adobe\UXP\PluginsStorage\PPRO\26\Developer\io.palmier.pro.windows\PluginData
+```
 
-Palmier Pro is open source under [GPLv3](LICENSE).
+Panel errors include a reference ID. Search for that ID in both log locations to correlate connection, authentication, snapshot, and command events. The panel retains seven daily log files.
+
+## Development and tests
+
+Run the complete Windows build:
+
+```powershell
+cd "Windows"
+.\scripts\build.ps1
+```
+
+Run the UXP test directly:
+
+```powershell
+cd "Windows\PalmierPro.Premiere"
+npm test
+```
+
+Run the service tests directly:
+
+```powershell
+cd "Windows"
+dotnet test .\PalmierPro.Windows.slnx
+```
+
+## Upstream and license
+
+This repository is a fork of [palmier-io/palmier-pro](https://github.com/palmier-io/palmier-pro). Upstream copyright and attribution are preserved.
+
+Copyright (C) 2026 Palmier, Inc. and fork contributors.
+
+Palmiere Pro Windows remains licensed under [GPLv3](LICENSE). Contributions to this fork must remain compatible with that license.

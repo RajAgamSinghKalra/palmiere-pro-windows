@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Palmier Pro Windows</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI", sans-serif; background: #111318; color: #f3f5f7; }
+    body { max-width: 900px; margin: 0 auto; padding: 48px 24px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    h1 { font-size: 28px; margin: 0; }
+    .status { border-radius: 999px; padding: 6px 12px; background: #283043; }
+    .online { background: #173d2b; color: #8ff0b5; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-top: 28px; }
+    section { background: #1a1e27; border: 1px solid #303744; border-radius: 12px; padding: 18px; }
+    h2 { margin: 0 0 8px; font-size: 16px; }
+    p, code { color: #b7c0ce; overflow-wrap: anywhere; }
+    button { background: #6d7cff; color: white; border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header><h1>Palmier Pro Windows</h1><span id="status" class="status">Checking</span></header>
+  <div class="grid">
+    <section><h2>Premiere bridge</h2><p id="premiere">Waiting for Premiere.</p></section>
+    <section><h2>Live context</h2><p id="revision">Revision 0</p></section>
+    <section><h2>Local MCP</h2><code id="mcp">http://127.0.0.1:19789/mcp</code></section>
+  </div>
+  <section style="margin-top:14px">
+    <h2>Pair Premiere</h2>
+    <p>Run <code>PalmierPro.Service.exe --print-pairing-token</code>, then paste the token into the Palmier Premiere panel. The token stays encrypted for this Windows user.</p>
+    <button id="refresh">Refresh status</button>
+  </section>
+  <script>
+    async function refresh() {
+      const status = document.querySelector('#status');
+      try {
+        const data = await fetch('/health').then(response => response.json());
+        status.textContent = 'Service online'; status.classList.add('online');
+        document.querySelector('#premiere').textContent = data.premiereConnected ? 'Premiere connected.' : 'Waiting for Premiere.';
+        document.querySelector('#revision').textContent = `Revision ${data.revision}`;
+        document.querySelector('#mcp').textContent = data.mcp;
+      } catch { status.textContent = 'Unavailable'; status.classList.remove('online'); }
+    }
+    document.querySelector('#refresh').addEventListener('click', refresh);
+    refresh(); setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

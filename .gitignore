@@ -36,3 +36,11 @@ models/*/checkpoint*
 models/*/convert*.log
 
 AUDIO_SUITE_*
+
+# Windows companion
+Windows/**/bin/
+Windows/**/obj/
+Windows/**/node_modules/
+Windows/**/dist/
+Windows/.local/
+*.user
