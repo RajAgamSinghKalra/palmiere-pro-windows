@@ -52,25 +52,33 @@ public sealed class AssetStager
         var name = SanitizeName(Path.GetFileName(uri.LocalPath));
         if (string.IsNullOrWhiteSpace(name)) name = "asset.bin";
         var target = Path.Combine(_paths.Staging, $"{id}-{name}");
-        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true);
-        var buffer = new byte[1024 * 1024];
-        long total = 0;
-        while (true)
+        var completed = false;
+        try
         {
-            var read = await input.ReadAsync(buffer, cancellationToken);
-            if (read == 0) break;
-            total += read;
-            if (total > _options.MaxStagedAssetBytes)
+            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true);
+            var buffer = new byte[1024 * 1024];
+            long total = 0;
+            while (true)
             {
-                output.Close();
-                File.Delete(target);
-                throw new InvalidOperationException("Asset exceeds the configured staging limit.");
+                var read = await input.ReadAsync(buffer, cancellationToken);
+                if (read == 0) break;
+                total += read;
+                if (total > _options.MaxStagedAssetBytes)
+                {
+                    throw new InvalidOperationException("Asset exceeds the configured staging limit.");
+                }
+                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
             }
-            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-        }
 
-        return await DescribeAsync(id, target, cancellationToken);
+            var staged = await DescribeAsync(id, target, cancellationToken);
+            completed = true;
+            return staged;
+        }
+        finally
+        {
+            if (!completed && File.Exists(target)) File.Delete(target);
+        }
     }
 
     private static async Task<StagedAsset> DescribeAsync(string id, string path, CancellationToken cancellationToken)
