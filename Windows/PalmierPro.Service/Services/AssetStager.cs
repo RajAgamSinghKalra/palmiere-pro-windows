@@ -34,8 +34,19 @@ public sealed class AssetStager
 
         var id = Guid.NewGuid().ToString("N");
         var target = Path.Combine(_paths.Staging, $"{id}-{SanitizeName(info.Name)}");
-        File.Copy(fullPath, target, false);
-        return await DescribeAsync(id, target, cancellationToken);
+        var completed = false;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Copy(fullPath, target, false);
+            var staged = await DescribeAsync(id, target, cancellationToken);
+            completed = true;
+            return staged;
+        }
+        finally
+        {
+            if (!completed && File.Exists(target)) File.Delete(target);
+        }
     }
 
     private async Task<StagedAsset> DownloadAsync(Uri uri, CancellationToken cancellationToken)
@@ -55,20 +66,23 @@ public sealed class AssetStager
         var completed = false;
         try
         {
-            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true);
-            var buffer = new byte[1024 * 1024];
-            long total = 0;
-            while (true)
+            // Dispose the exclusive output handle before opening it for hashing.
+            await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken))
+            await using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true))
             {
-                var read = await input.ReadAsync(buffer, cancellationToken);
-                if (read == 0) break;
-                total += read;
-                if (total > _options.MaxStagedAssetBytes)
+                var buffer = new byte[1024 * 1024];
+                long total = 0;
+                while (true)
                 {
-                    throw new InvalidOperationException("Asset exceeds the configured staging limit.");
+                    var read = await input.ReadAsync(buffer, cancellationToken);
+                    if (read == 0) break;
+                    total += read;
+                    if (total > _options.MaxStagedAssetBytes)
+                    {
+                        throw new InvalidOperationException("Asset exceeds the configured staging limit.");
+                    }
+                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 }
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
             }
 
             var staged = await DescribeAsync(id, target, cancellationToken);
