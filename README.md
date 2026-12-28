@@ -4,6 +4,12 @@ Palmiere Pro Windows is an experimental Windows and Adobe Premiere Pro fork of [
 
 > **Status: early alpha.** The localhost connection, live Premiere context, revision-safe mutations, local-file import, logging, and a small set of timeline operations work. The original compatibility tool names are registered, but most Premiere adapters are not implemented yet. An unavailable operation returns `capability_not_implemented`; it is never reported as successful.
 
+## Upstream source baseline
+
+This fork incorporates upstream history through `4b4bd1d` (December 22, 2026). The latest published GPLv3 source is tagged [`last-gpl-source`](https://github.com/palmier-io/palmier-pro/tree/last-gpl-source) at `8805801` (August 24, 2026). Subsequent upstream releases, including v1.1.0, are proprietary binaries without published corresponding source.
+
+The Windows adapter is still an independent implementation. The upstream synchronization updates the reference source and release metadata; it does not implement the newer upstream MCP contracts in Premiere. The Windows catalog currently omits `manage_markers`, `capture_frame`, `manage_clip_links`, `swap_clip_media`, and `copy_clip_settings` from that published source baseline.
+
 ## Supported configuration
 
 - Windows 11
@@ -233,3 +239,5 @@ This repository is a fork of [palmier-io/palmier-pro](https://github.com/palmier
 Copyright (C) 2026 Palmier, Inc. and fork contributors.
 
 Palmiere Pro Windows remains licensed under [GPLv3](LICENSE). Contributions to this fork must remain compatible with that license.
+
+Upstream binary releases after v0.7.6 are proprietary and are governed by the upstream [binary license](BINARY_LICENSE.md). The Windows fork uses published GPLv3 source and its own Windows implementation.

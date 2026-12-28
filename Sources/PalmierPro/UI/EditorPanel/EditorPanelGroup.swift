@@ -4,6 +4,7 @@ struct EditorPanelGroup<Content: View, HeaderAccessory: View>: View {
     let title: String
     private let isExpanded: Binding<Bool>?
     private let contentSpacing: CGFloat
+    private let contentInsets: EdgeInsets
     private let onReset: (() -> Void)?
     @ViewBuilder private let headerAccessory: () -> HeaderAccessory
     @ViewBuilder private let content: () -> Content
@@ -13,6 +14,7 @@ struct EditorPanelGroup<Content: View, HeaderAccessory: View>: View {
         _ title: String,
         isExpanded: Binding<Bool>? = nil,
         contentSpacing: CGFloat = AppTheme.Spacing.smMd,
+        contentInsets: EdgeInsets = AppTheme.EditorPanel.contentInsets,
         onReset: (() -> Void)? = nil,
         @ViewBuilder headerAccessory: @escaping () -> HeaderAccessory,
         @ViewBuilder content: @escaping () -> Content
@@ -20,6 +22,7 @@ struct EditorPanelGroup<Content: View, HeaderAccessory: View>: View {
         self.title = title
         self.isExpanded = isExpanded
         self.contentSpacing = contentSpacing
+        self.contentInsets = contentInsets
         self.onReset = onReset
         self.headerAccessory = headerAccessory
         self.content = content
@@ -33,7 +36,7 @@ struct EditorPanelGroup<Content: View, HeaderAccessory: View>: View {
                     content()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(AppTheme.Spacing.smMd)
+                .padding(contentInsets)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,7 +53,7 @@ struct EditorPanelGroup<Content: View, HeaderAccessory: View>: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .accessibilityLabel("\(expanded ? "Collapse" : "Expand") \(title)")
+            .accessibilityLabel(Text(verbatim: "\(expanded ? L10n.string("Collapse") : L10n.string("Expand")) \(title)"))
 
             HStack(spacing: AppTheme.Spacing.sm) {
                 HStack(spacing: AppTheme.Spacing.sm) {
@@ -78,7 +81,7 @@ struct EditorPanelGroup<Content: View, HeaderAccessory: View>: View {
     }
 
     private var titleLabel: some View {
-        Text(title)
+        Text(L10n.string(key: title))
             .font(.system(size: AppTheme.FontSize.smMd, weight: AppTheme.FontWeight.medium))
             .foregroundStyle(AppTheme.Text.primaryColor)
             .lineLimit(1)
@@ -110,6 +113,7 @@ extension EditorPanelGroup where HeaderAccessory == EmptyView {
         _ title: String,
         isExpanded: Binding<Bool>? = nil,
         contentSpacing: CGFloat = AppTheme.Spacing.smMd,
+        contentInsets: EdgeInsets = AppTheme.EditorPanel.contentInsets,
         onReset: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -117,6 +121,7 @@ extension EditorPanelGroup where HeaderAccessory == EmptyView {
             title,
             isExpanded: isExpanded,
             contentSpacing: contentSpacing,
+            contentInsets: contentInsets,
             onReset: onReset,
             headerAccessory: { EmptyView() },
             content: content
