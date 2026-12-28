@@ -10,6 +10,8 @@ This fork incorporates upstream history through `4b4bd1d` (December 22, 2026). T
 
 The Windows adapter is still an independent implementation. The upstream synchronization updates the reference source and release metadata; it does not implement the newer upstream MCP contracts in Premiere. The Windows catalog currently omits `manage_markers`, `capture_frame`, `manage_clip_links`, `swap_clip_media`, and `copy_clip_settings` from that published source baseline.
 
+The [Windows parity plan](Windows/PARITY_PLAN.md) tracks implementation priorities, Premiere API constraints, and verification requirements.
+
 ## Supported configuration
 
 - Windows 11
