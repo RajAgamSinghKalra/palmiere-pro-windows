@@ -14,6 +14,26 @@ public sealed class CompatibilityTools
         JsonElement? arguments,
         CancellationToken cancellationToken) => dispatcher.CallAsync(name, arguments, cancellationToken);
 
+    [McpServerTool(Name = "manage_markers", Destructive = true)]
+    [Description("List, create, update or delete native sequence markers. Uses frame positions and stable Premiere marker IDs; review status and arbitrary hex colors are unavailable.")]
+    public static Task<CompatibilityToolResult> ManageMarkers(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "manage_markers", arguments, ct);
+
+    [McpServerTool(Name = "capture_frame")]
+    [Description("Capture and import a frame when a supported Premiere capture adapter is available.")]
+    public static Task<CompatibilityToolResult> CaptureFrame(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "capture_frame", arguments, ct);
+
+    [McpServerTool(Name = "manage_clip_links", Destructive = true)]
+    [Description("Manage clip linking where the connected Premiere adapter supports it.")]
+    public static Task<CompatibilityToolResult> ManageClipLinks(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "manage_clip_links", arguments, ct);
+
+    [McpServerTool(Name = "swap_clip_media", Destructive = true)]
+    [Description("Replace a clip's source media while preserving edits where supported by Premiere.")]
+    public static Task<CompatibilityToolResult> SwapClipMedia(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "swap_clip_media", arguments, ct);
+
+    [McpServerTool(Name = "copy_clip_settings", Destructive = true)]
+    [Description("Copy supported static clip settings between clips.")]
+    public static Task<CompatibilityToolResult> CopyClipSettings(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "copy_clip_settings", arguments, ct);
+
     [McpServerTool(Name = "manage_project")]
     [Description("List, open, create, or close a project through the connected Premiere adapter.")]
     public static Task<CompatibilityToolResult> ManageProject(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "manage_project", arguments, ct);

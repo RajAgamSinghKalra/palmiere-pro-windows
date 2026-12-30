@@ -86,7 +86,7 @@ public sealed class ContextBroker
             {
                 Revision = previous.Revision + 1,
                 CapturedAt = DateTimeOffset.UtcNow,
-                Timeline = resultingTimeline ?? previous.Timeline
+                Timeline = resultingTimeline ?? ApplyTimelineChanges(previous.Timeline, changes)
             };
             AddDelta(new(1, previous.Revision, next.Revision, next.CapturedAt, changes, invalidatedRanges));
             _snapshot = next;
@@ -121,6 +121,20 @@ public sealed class ContextBroker
     {
         _deltas.AddLast(delta);
         while (_deltas.Count > DeltaHistoryLimit) _deltas.RemoveFirst();
+    }
+
+    private static TimelineContext? ApplyTimelineChanges(TimelineContext? timeline, IReadOnlyList<ContextChange> changes)
+    {
+        if (timeline is null) return null;
+        foreach (var change in changes)
+        {
+            if (change.Path == "/timeline/playheadTicks" && change.Operation == "replace" &&
+                change.Value is { ValueKind: JsonValueKind.Number } value && value.TryGetInt64(out var ticks))
+            {
+                timeline = timeline with { PlayheadTicks = ticks };
+            }
+        }
+        return timeline;
     }
 
     private static ContextSnapshot EmptySnapshot() => new(

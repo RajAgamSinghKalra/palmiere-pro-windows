@@ -67,4 +67,6 @@ public sealed record CapabilityManifest(
     IReadOnlyList<string> CompatibilityTools,
     IReadOnlyList<string> Providers,
     IReadOnlyList<string> Plugins,
-    int VramBudgetMb);
+    int VramBudgetMb,
+    IReadOnlyList<string> SupportedCompatibilityTools,
+    IReadOnlyList<string> UnavailableCompatibilityTools);

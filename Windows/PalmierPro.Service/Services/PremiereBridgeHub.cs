@@ -10,11 +10,13 @@ namespace PalmierPro.Windows.Services;
 
 public sealed class PremiereBridgeHub
 {
+    private const int MaxMessageBytes = 1024 * 1024;
     private readonly ContextBroker _context;
     private readonly ContextDatabase _database;
     private readonly ILogger<PremiereBridgeHub> _logger;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<BridgeCommandResult>> _pending = new();
+    private readonly ConcurrentDictionary<string, PendingCommand> _pending = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly Lock _socketGate = new();
     private WebSocket? _socket;
 
@@ -33,15 +35,24 @@ public sealed class PremiereBridgeHub
     public async Task AcceptAsync(WebSocket socket, CancellationToken cancellationToken)
     {
         WebSocket? replaced;
-        lock (_socketGate)
+        await _lifecycleGate.WaitAsync(cancellationToken);
+        try
         {
-            replaced = _socket;
-            _socket = socket;
+            lock (_socketGate)
+            {
+                replaced = _socket;
+                _socket = socket;
+            }
         }
+        finally { _lifecycleGate.Release(); }
+
+        if (replaced is not null) FailPending(replaced, "premiere_connection_replaced");
 
         if (replaced is not null && replaced.State == WebSocketState.Open)
         {
-            await replaced.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Replaced by a newer Premiere connection", cancellationToken);
+            // Abort terminates the old receive loop without waiting for the peer's close handshake.
+            try { replaced.Abort(); }
+            catch (ObjectDisposedException) { }
         }
 
         await _database.AppendAuditAsync("bridge", "Premiere connected", null, cancellationToken);
@@ -53,13 +64,24 @@ public sealed class PremiereBridgeHub
         }
         finally
         {
-            lock (_socketGate)
+            var wasCurrent = false;
+            await _lifecycleGate.WaitAsync(CancellationToken.None);
+            try
             {
-                if (ReferenceEquals(_socket, socket)) _socket = null;
+                lock (_socketGate)
+                {
+                    if (ReferenceEquals(_socket, socket)) { _socket = null; wasCurrent = true; }
+                }
+                FailPending(socket, "premiere_disconnected");
+                if (wasCurrent)
+                    await _context.MarkDisconnectedAsync(CancellationToken.None);
             }
-            await _context.MarkDisconnectedAsync(CancellationToken.None);
-            await _database.AppendAuditAsync("bridge", "Premiere disconnected", null, CancellationToken.None);
-            _logger.LogInformation("Premiere bridge disconnected");
+            finally { _lifecycleGate.Release(); }
+            if (wasCurrent)
+            {
+                await _database.AppendAuditAsync("bridge", "Premiere disconnected", null, CancellationToken.None);
+                _logger.LogInformation("Premiere bridge disconnected");
+            }
         }
     }
 
@@ -80,7 +102,8 @@ public sealed class PremiereBridgeHub
 
         var id = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<BridgeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_pending.TryAdd(id, completion)) throw new InvalidOperationException("Unable to allocate bridge command.");
+        var pending = new PendingCommand(socket, completion);
+        if (!_pending.TryAdd(id, pending)) throw new InvalidOperationException("Unable to allocate bridge command.");
 
         try
         {
@@ -91,6 +114,7 @@ public sealed class PremiereBridgeHub
             await _sendGate.WaitAsync(cancellationToken);
             try
             {
+                if (!IsCurrentOpenSocket(socket)) return new(id, false, null, "premiere_connection_replaced", JsonDefaults.EmptyObject);
                 await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
             }
             finally
@@ -121,6 +145,7 @@ public sealed class PremiereBridgeHub
         while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
         {
             var result = await socket.ReceiveAsync(buffer, cancellationToken);
+            if (!IsCurrentOpenSocket(socket)) break;
             if (result.MessageType == WebSocketMessageType.Close)
             {
                 _logger.LogInformation("Premiere requested bridge close with status {CloseStatus}", result.CloseStatus);
@@ -128,6 +153,18 @@ public sealed class PremiereBridgeHub
                 break;
             }
 
+            if (result.MessageType != WebSocketMessageType.Text)
+            {
+                message.SetLength(0);
+                if (!result.EndOfMessage) await DrainMessageAsync(socket, result, buffer, cancellationToken);
+                continue;
+            }
+            if (message.Length + result.Count > MaxMessageBytes)
+            {
+                _logger.LogWarning("Closed oversized Premiere bridge message");
+                await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "Bridge message exceeds limit", cancellationToken);
+                break;
+            }
             message.Write(buffer, 0, result.Count);
             if (!result.EndOfMessage) continue;
 
@@ -136,7 +173,7 @@ public sealed class PremiereBridgeHub
                 try
                 {
                     var envelope = JsonSerializer.Deserialize<BridgeMessage>(message.ToArray(), JsonDefaults.Options);
-                    if (envelope is not null) await HandleMessageAsync(envelope, cancellationToken);
+                    if (envelope is not null && IsCurrentOpenSocket(socket)) await HandleMessageAsync(socket, envelope, cancellationToken);
                 }
                 catch (JsonException error)
                 {
@@ -147,7 +184,7 @@ public sealed class PremiereBridgeHub
         }
     }
 
-    private async Task HandleMessageAsync(BridgeMessage message, CancellationToken cancellationToken)
+    private async Task HandleMessageAsync(WebSocket socket, BridgeMessage message, CancellationToken cancellationToken)
     {
         using var scope = _logger.BeginScope(new Dictionary<string, object?> { ["messageId"] = message.Id });
         _logger.LogDebug("Received Premiere bridge message {MessageType}", message.Type);
@@ -159,7 +196,15 @@ public sealed class PremiereBridgeHub
                 var payload = message.Payload.Deserialize<SnapshotPayload>(JsonDefaults.Options);
                 if (payload is not null)
                 {
-                    await _context.ApplySnapshotAsync(payload.Host, payload.Timeline, payload.Capabilities, cancellationToken);
+                    ContextSnapshot? snapshot = null;
+                    await _lifecycleGate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        if (IsCurrentOpenSocket(socket))
+                            snapshot = await _context.ApplySnapshotAsync(payload.Host, payload.Timeline, payload.Capabilities, cancellationToken);
+                    }
+                    finally { _lifecycleGate.Release(); }
+                    if (snapshot is not null) await SendContextAckAsync(socket, snapshot.Revision, cancellationToken);
                 }
                 break;
             }
@@ -168,15 +213,23 @@ public sealed class PremiereBridgeHub
                 var payload = message.Payload.Deserialize<DeltaPayload>(JsonDefaults.Options);
                 if (payload is not null)
                 {
-                    await _context.ApplyDeltaAsync(payload.Changes, payload.InvalidatedRanges, payload.Timeline, cancellationToken);
+                    ContextSnapshot? snapshot = null;
+                    await _lifecycleGate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        if (IsCurrentOpenSocket(socket))
+                            snapshot = await _context.ApplyDeltaAsync(payload.Changes, payload.InvalidatedRanges, payload.Timeline, cancellationToken);
+                    }
+                    finally { _lifecycleGate.Release(); }
+                    if (snapshot is not null) await SendContextAckAsync(socket, snapshot.Revision, cancellationToken);
                 }
                 break;
             }
             case "command.result":
             {
-                if (message.Id is null || !_pending.TryGetValue(message.Id, out var completion)) break;
+                if (message.Id is null || !_pending.TryGetValue(message.Id, out var pending) || !ReferenceEquals(pending.Socket, socket)) break;
                 var payload = message.Payload.Deserialize<CommandResultPayload>(JsonDefaults.Options);
-                completion.TrySetResult(new(
+                pending.Completion.TrySetResult(new(
                     message.Id,
                     payload?.Success ?? false,
                     payload?.Summary,
@@ -193,4 +246,39 @@ public sealed class PremiereBridgeHub
     private sealed record SnapshotPayload(HostCapabilities Host, TimelineContext? Timeline, IReadOnlyList<string> Capabilities);
     private sealed record DeltaPayload(IReadOnlyList<ContextChange> Changes, IReadOnlyList<FrameRange> InvalidatedRanges, TimelineContext? Timeline);
     private sealed record CommandResultPayload(bool Success, string? Summary, string? ErrorCode, JsonElement Data);
+    private sealed record PendingCommand(WebSocket Socket, TaskCompletionSource<BridgeCommandResult> Completion);
+
+    private async Task SendContextAckAsync(WebSocket socket, long revision, CancellationToken cancellationToken)
+    {
+        if (!IsCurrentOpenSocket(socket)) return;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "context.ack", id = (string?)null, baseRevision = revision, payload = new { revision }
+        }, JsonDefaults.Options);
+        await _sendGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (IsCurrentOpenSocket(socket)) await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
+        }
+        finally { _sendGate.Release(); }
+    }
+
+    private bool IsCurrentOpenSocket(WebSocket socket)
+    {
+        lock (_socketGate) return ReferenceEquals(_socket, socket) && socket.State == WebSocketState.Open;
+    }
+
+    private void FailPending(WebSocket socket, string errorCode)
+    {
+        foreach (var (id, pending) in _pending)
+        {
+            if (ReferenceEquals(pending.Socket, socket) && _pending.TryRemove(id, out _))
+                pending.Completion.TrySetResult(new(id, false, null, errorCode, JsonDefaults.EmptyObject));
+        }
+    }
+
+    private static async Task DrainMessageAsync(WebSocket socket, WebSocketReceiveResult first, byte[] buffer, CancellationToken cancellationToken)
+    {
+        while (!first.EndOfMessage) first = await socket.ReceiveAsync(buffer, cancellationToken);
+    }
 }

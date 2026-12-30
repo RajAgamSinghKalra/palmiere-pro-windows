@@ -37,6 +37,9 @@ public sealed class CoreTools
         IOptions<PalmierOptions> options)
     {
         var snapshot = context.Snapshot;
+        var supported = snapshot.Connected
+            ? CompatibilityToolCatalog.Names.Where(tool => tool == "get_timeline" || snapshot.Capabilities.Contains(tool, StringComparer.Ordinal)).ToArray()
+            : [];
         return new(
             1,
             typeof(CoreTools).Assembly.GetName().Version?.ToString() ?? "0.1.0",
@@ -44,9 +47,11 @@ public sealed class CoreTools
             snapshot.Host,
             ["get_context", "get_context_delta", "apply_timeline_operations", "get_capabilities", "stage_asset", "plugin_search", "plugin_inspect"],
             CompatibilityToolCatalog.Names,
-            ["host-agent", "ollama-compatible", "local-plugin"],
+            ["host-agent"],
             plugins.List().Select(plugin => plugin.Manifest.Id).ToArray(),
-            options.Value.VramBudgetMb);
+            options.Value.VramBudgetMb,
+            supported,
+            CompatibilityToolCatalog.Names.Except(supported, StringComparer.Ordinal).ToArray());
     }
 
     [McpServerTool(Name = "stage_asset")]

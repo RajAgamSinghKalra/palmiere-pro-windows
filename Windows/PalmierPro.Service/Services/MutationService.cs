@@ -29,10 +29,8 @@ public sealed class MutationService
             return new(false, _context.Snapshot.Revision, request.DryRun, "No timeline operations were supplied.", [], [], "empty_operations");
         }
 
-        if (request.DryRun)
-        {
-            return new(true, request.BaseRevision, true, $"Validated {request.Operations.Count} operation(s).", [], []);
-        }
+        if (request.DryRun && !_context.Snapshot.Capabilities.Contains("timeline.validate", StringComparer.Ordinal))
+            return new(false, _context.Snapshot.Revision, true, "The connected Premiere panel does not support safe validation. Reload the current panel.", [], [], "capability_unavailable");
 
         var result = await _bridge.SendCommandAsync(
             "timeline.apply",
@@ -43,10 +41,10 @@ public sealed class MutationService
 
         if (!result.Success)
         {
-            return new(false, _context.Snapshot.Revision, false, result.Summary ?? "Premiere rejected the mutation.", [], [], result.ErrorCode);
+            return new(false, _context.Snapshot.Revision, request.DryRun, result.Summary ?? "Premiere rejected the mutation.", [], [], result.ErrorCode);
         }
 
-        await _database.AppendAuditAsync("mutation", request.UndoLabel, request, cancellationToken);
-        return new(true, _context.Snapshot.Revision, false, result.Summary ?? "Timeline updated.", [], []);
+        if (!request.DryRun) await _database.AppendAuditAsync("mutation", request.UndoLabel, request, cancellationToken);
+        return new(true, _context.Snapshot.Revision, request.DryRun, result.Summary ?? $"Validated {request.Operations.Count} operation(s).", [], []);
     }
 }

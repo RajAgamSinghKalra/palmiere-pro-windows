@@ -16,11 +16,12 @@ public sealed class ContextBrokerTests : IAsyncDisposable
     [Fact]
     public void CompatibilityCatalogMatchesTheSwiftMcpSurface()
     {
-        Assert.Equal(45, CompatibilityToolCatalog.Names.Length);
+        Assert.Equal(50, CompatibilityToolCatalog.Names.Length);
         Assert.Equal(CompatibilityToolCatalog.Names.Length, CompatibilityToolCatalog.Names.Distinct(StringComparer.Ordinal).Count());
         Assert.Contains("manage_project", CompatibilityToolCatalog.Names);
         Assert.Contains("get_timeline", CompatibilityToolCatalog.Names);
         Assert.Contains("generate_video", CompatibilityToolCatalog.Names);
+        Assert.Contains("manage_markers", CompatibilityToolCatalog.Names);
     }
 
     [Fact]
@@ -38,7 +39,7 @@ public sealed class ContextBrokerTests : IAsyncDisposable
         var second = await broker.ApplyDeltaAsync(
             [new ContextChange("/timeline/playheadTicks", "replace", JsonSerializer.SerializeToElement(1000))],
             [],
-            timeline with { PlayheadTicks = 1000 },
+            null,
             CancellationToken.None);
 
         Assert.Equal(1, first.Revision);
@@ -47,6 +48,7 @@ public sealed class ContextBrokerTests : IAsyncDisposable
         Assert.False(delta.RequiresSnapshot);
         Assert.Equal(2, delta.ToRevision);
         Assert.Single(delta.Changes);
+        Assert.Equal(1000, broker.Snapshot.Timeline?.PlayheadTicks);
     }
 
     [Fact]
