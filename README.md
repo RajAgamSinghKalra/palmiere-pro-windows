@@ -8,7 +8,7 @@ Palmiere Pro Windows is an experimental Windows and Adobe Premiere Pro fork of [
 
 This fork incorporates upstream history through `4b4bd1d` (December 22, 2026). The latest published GPLv3 source is tagged [`last-gpl-source`](https://github.com/palmier-io/palmier-pro/tree/last-gpl-source) at `8805801` (August 24, 2026). Subsequent upstream releases, including v1.1.0, are proprietary binaries without published corresponding source.
 
-The Windows adapter is still an independent implementation. The upstream synchronization updates the reference source and release metadata; it does not implement the newer upstream MCP contracts in Premiere. The Windows catalog currently omits `manage_markers`, `capture_frame`, `manage_clip_links`, `swap_clip_media`, and `copy_clip_settings` from that published source baseline.
+The Windows adapter is an independent implementation. It registers all 50 MCP tool names from the published source. Supported and unavailable tools are reported separately by `get_capabilities`; individual adapters also report mode-specific constraints.
 
 The [Windows parity plan](Windows/PARITY_PLAN.md) tracks implementation priorities, Premiere API constraints, and verification requirements.
 
@@ -156,19 +156,21 @@ Implemented Premiere behavior currently includes:
 - Active project and active sequence snapshots
 - Compact video/audio track and clip digests
 - Selection and playhead tracking
-- Revision and delta tracking
-- Stale-revision rejection and mutation dry runs
+- Authoritative revision acknowledgements, context refresh on project or sequence changes, and playhead deltas
+- Stale-revision rejection and host-side validation dry runs
 - `set_playhead`
 - Transaction-based video and audio track renaming
-- Local-file import through the `import_media` compatibility alias
+- Local-file import, active-project and sequence management, media inventory, filename search, and basic metadata inspection
+- Sequence settings, bin creation/renaming and item moves, track renaming, and constrained clip insertion, overwrite, removal, timing changes and ripple deletion
+- Native sequence markers and composited timeline-frame capture/import
 - Local-path and HTTPS asset staging with SHA-256 descriptions
 
-The service also publishes 45 upstream compatibility aliases, including project, timeline, media, captions, color, effects, audio, generation, and export names. Registration is not parity: any alias without a Premiere adapter returns `capability_not_implemented`.
+The service also publishes 50 upstream compatibility aliases, including project, timeline, media, captions, color, effects, audio, generation, and export names. Any alias without a Premiere adapter returns `capability_not_implemented`. The newly added adapters have automated fixture coverage; operation-specific confirmation in a real Premiere project remains a release gate.
 
 Current important limitations:
 
-- Most compatibility adapters are placeholders.
-- `set_project_settings` is registered but is not implemented.
+- The compatibility adapters support subsets of the original tool schemas; consult `get_capabilities` and the operation result for constraints. Clip IDs are scoped to the timeline revision when Premiere has no stable clip-instance ID.
+- Multi-clip placement, cross-track clip moves, arbitrary range splitting, and Premiere-native clip linking remain unavailable. Marker review status and arbitrary hex colors are unavailable.
 - Automatic frame inspection, transcript indexing, Hindi ASR, generation providers, plugin installation, packaging, and a ChatGPT tunnel are planned rather than shipped.
 - Plugin discovery exists, and Wasmtime is included as a runtime dependency, but signed installation and sandbox execution are not complete.
 - The panel never sends frames or media bytes unsolicited.

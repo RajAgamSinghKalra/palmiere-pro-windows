@@ -15,10 +15,15 @@ function loadPanel(premiereVersion, uxpVersion) {
     addEventListener: event => events.push(event)
   };
   const context = vm.createContext({
+    exports: {},
     require(name) {
       if (name === "premierepro") return { Application: { version: premiereVersion } };
       if (name === "uxp") return { host: { version: uxpVersion } };
       if (name === "fs") return { writeFile: async () => 0, readdir: async () => [], unlink: async () => {} };
+      if (name === "./markerAdapter") return require("../dist/markerAdapter.js");
+      if (name === "./projectAdapter") return require("../dist/projectAdapter.js");
+      if (name === "./timelineAdapter") return require("../dist/timelineAdapter.js");
+      if (name === "./captureAdapter") return require("../dist/captureAdapter.js");
       throw new Error(`Unexpected module: ${name}`);
     },
     document: { getElementById: () => element },

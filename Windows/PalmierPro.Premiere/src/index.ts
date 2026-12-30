@@ -1,8 +1,13 @@
+import { handleMarkerTool, readSequenceMarkers } from "./markerAdapter";
+import { canonicalClipId, canonicalTrackId, handleTimelineTool } from "./timelineAdapter";
+import { handleProjectTool } from "./projectAdapter";
+import { handleCaptureTool } from "./captureAdapter";
+
 type Action = import("@adobe/premierepro").Action;
 type AudioTrack = import("@adobe/premierepro").AudioTrack;
 type premierepro = import("@adobe/premierepro").premierepro;
+type Project = import("@adobe/premierepro").Project;
 type Sequence = import("@adobe/premierepro").Sequence;
-type TrackItemSelection = import("@adobe/premierepro").TrackItemSelection;
 type VideoTrack = import("@adobe/premierepro").VideoTrack;
 
 declare const require: (name: string) => unknown;
@@ -22,8 +27,11 @@ const capabilities = [
   "timeline.read",
   "timeline.set_playhead",
   "timeline.rename_track",
-  "timeline.move_selected_clips",
-  "premiere.undo_transactions"
+  "timeline.validate",
+  "premiere.undo_transactions",
+  "manage_markers", "capture_frame", "manage_project", "get_media", "inspect_media", "search_media", "import_media", "organize_media",
+  "create_timeline", "set_active_timeline", "set_project_settings", "manage_tracks", "add_clips",
+  "insert_clips", "remove_clips", "set_clip_properties", "ripple_delete_ranges"
 ];
 
 type JsonObject = Record<string, unknown>;
@@ -45,11 +53,19 @@ type PreparedActionOperation = {
   track: VideoTrack | AudioTrack;
 };
 
+const readOnlyCompatibilityTools = new Set([
+  "get_timeline", "inspect_timeline", "get_media", "inspect_media", "search_media",
+  "get_multicam", "get_transcript", "detect_beats", "inspect_color", "list_models"
+]);
+
 type ClipDigest = {
   id: string;
+  mediaRef: string;
   name: string;
   startTicks: number;
   endTicks: number;
+  inTicks: number;
+  outTicks: number;
   selected: boolean;
   speed: number;
 };
@@ -75,9 +91,15 @@ let movementSamples = 0;
 let pollTimer: number | undefined;
 let scanTimer: number | undefined;
 let observedSequence: Sequence | null = null;
+let observedProject: Project | null = null;
 let connectionId: string | null = null;
 let logQueue: Promise<void> = Promise.resolve();
-const observedTracks: Array<VideoTrack | AudioTrack> = [];
+let hostQueue: Promise<void> = Promise.resolve();
+let lastSnapshot: Snapshot | null = null;
+let lastFullScan = 0;
+let pendingContextAcks = 0;
+let hasRevisionAck = false;
+const observedTracks: Array<{ track: VideoTrack | AudioTrack; event: string }> = [];
 
 const connection = element<HTMLSpanElement>("connection");
 const tokenInput = element<HTMLInputElement>("token");
@@ -130,16 +152,33 @@ async function connect(): Promise<void> {
     if (socket !== attempt) return;
     setConnected(true);
     logEvent("info", "connection.opened", { correlationId });
-    await sendSnapshot("hello");
-    await registerEvents();
-    schedulePoll(125);
+    enqueueHostWork(attempt, async () => {
+      await sendSnapshot("hello");
+      await registerEvents();
+      if (socket === attempt) schedulePoll(125);
+    });
   });
-  attempt.addEventListener("message", event => void receiveCommand(String(event.data)));
+  attempt.addEventListener("message", event => {
+    if (socket !== attempt) return;
+    const raw = String(event.data);
+    try {
+      const message = JSON.parse(raw) as BridgeCommand;
+      if (message.type === "context.ack" && Number.isSafeInteger(message.payload?.revision)) {
+        revision = message.payload.revision as number;
+        hasRevisionAck = true;
+        pendingContextAcks = Math.max(0, pendingContextAcks - 1);
+        revisionLabel.textContent = String(revision);
+        return;
+      }
+    } catch { /* Command parsing reports malformed messages. */ }
+    enqueueHostWork(attempt, () => receiveCommand(raw));
+  });
   attempt.addEventListener("close", event => {
     if (socket !== attempt) return;
     socket = null;
     setConnected(false);
     stopPolling();
+    unregisterEvents();
     logEvent(event.wasClean ? "info" : "warning", "connection.closed", {
       correlationId, code: event.code, reason: event.reason, wasClean: event.wasClean
     });
@@ -161,12 +200,33 @@ function disconnect(): void {
   if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "Panel disconnected");
   socket = null;
   connectionId = null;
+  revision = 0;
+  revisionLabel.textContent = "0";
+  lastSnapshot = null;
+  pendingContextAcks = 0;
+  hasRevisionAck = false;
+  lastFullScan = 0;
+  lastPlayhead = 0;
+  movementSamples = 0;
   setConnected(false);
+}
+
+function enqueueHostWork(connection: WebSocket, work: () => Promise<void>): void {
+  hostQueue = hostQueue.then(async () => {
+    if (socket === connection && isOpen()) await work();
+  }).catch(error => {
+    logEvent("error", "host.work_failed", { correlationId: connectionId, error: errorMessage(error) });
+    setMessage(`Premiere operation failed: ${errorMessage(error)}`);
+  });
 }
 
 async function captureSnapshot(): Promise<Snapshot> {
   const project = await ppro.Project.getActiveProject();
   if (!project) {
+    projectLabel.textContent = "None";
+    sequenceLabel.textContent = "None";
+    playheadLabel.textContent = "0";
+    lastPlayhead = 0;
     return {
       host: hostCapabilities(),
       timeline: null,
@@ -178,6 +238,8 @@ async function captureSnapshot(): Promise<Snapshot> {
   if (!sequence) {
     projectLabel.textContent = project.name;
     sequenceLabel.textContent = "None";
+    playheadLabel.textContent = "0";
+    lastPlayhead = 0;
     return {
       host: hostCapabilities(),
       timeline: {
@@ -194,11 +256,17 @@ async function captureSnapshot(): Promise<Snapshot> {
     };
   }
 
-  const [position, selection, tracks] = await Promise.all([
+  const [position, tracks, timebase, frameSize, endTime] = await Promise.all([
     sequence.getPlayerPosition(),
-    sequence.getSelection(),
-    readTracks(sequence)
+    readTracks(sequence),
+    sequence.getTimebase(),
+    sequence.getFrameSize(),
+    sequence.getEndTime()
   ]);
+  let markers: JsonObject[] = [];
+  let markerReadError: string | undefined;
+  try { markers = await readSequenceMarkers(ppro, sequence); }
+  catch (error) { markerReadError = errorMessage(error); }
   lastPlayhead = position.ticksNumber;
   projectLabel.textContent = project.name;
   sequenceLabel.textContent = sequence.name;
@@ -213,8 +281,14 @@ async function captureSnapshot(): Promise<Snapshot> {
       sequenceName: sequence.name,
       playheadTicks: position.ticksNumber,
       isPlaying: false,
-      selection: await readSelection(selection),
-      timelineDigest: { tracks }
+      selection: tracks.flatMap(track => track.clips.filter(clip => clip.selected).map(clip => ({
+        id: clip.id, name: clip.name, mediaRef: clip.mediaRef, trackId: track.id,
+        trackIndex: track.index, trackType: track.type, startTicks: clip.startTicks, endTicks: clip.endTicks
+      }))),
+      timelineDigest: {
+        tracks, markers, ticksPerFrame: Number(timebase), width: frameSize.width, height: frameSize.height,
+        endTicks: endTime.ticksNumber, ...(markerReadError ? { markerReadError } : {})
+      }
     },
     capabilities
   };
@@ -253,68 +327,38 @@ async function readTracks(sequence: Sequence): Promise<TrackDigest[]> {
     sequence.getAudioTrackCount()
   ]);
 
-  for (let index = 0; index < videoCount; index += 1) {
-    const track = await sequence.getVideoTrack(index);
-    tracks.push({
-      id: `video-${track.id}`,
-      index,
-      type: "video",
-      name: track.name,
-      clips: await Promise.all(track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false).map(async clip => {
-        const [name, start, end, selected, speed, item] = await Promise.all([
-          clip.getName(), clip.getStartTime(), clip.getEndTime(), clip.getIsSelected(), clip.getSpeed(), clip.getProjectItem()
+  for (const type of ["video", "audio"] as const) {
+    const count = type === "video" ? videoCount : audioCount;
+    for (let index = 0; index < count; index += 1) {
+      const track = type === "video" ? await sequence.getVideoTrack(index) : await sequence.getAudioTrack(index);
+      const clips: ClipDigest[] = [];
+      for (const clip of track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) {
+        const [name, start, end, inPoint, outPoint, selected, speed, item] = await Promise.all([
+          clip.getName(), clip.getStartTime(), clip.getEndTime(), clip.getInPoint(), clip.getOutPoint(),
+          clip.getIsSelected(), clip.getSpeed(), clip.getProjectItem()
         ]);
-        return {
-          id: `${item.getId()}-${index}-${start.ticksNumber}`,
-          name,
-          startTicks: start.ticksNumber,
-          endTicks: end.ticksNumber,
-          selected,
-          speed
-        };
-      }))
-    });
-  }
-
-  for (let index = 0; index < audioCount; index += 1) {
-    const track = await sequence.getAudioTrack(index);
-    tracks.push({
-      id: `audio-${track.id}`,
-      index,
-      type: "audio",
-      name: track.name,
-      clips: await Promise.all(track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false).map(async clip => {
-        const [name, start, end, selected, speed, item] = await Promise.all([
-          clip.getName(), clip.getStartTime(), clip.getEndTime(), clip.getIsSelected(), clip.getSpeed(), clip.getProjectItem()
-        ]);
-        return {
-          id: `${item.getId()}-${index}-${start.ticksNumber}`,
-          name,
-          startTicks: start.ticksNumber,
-          endTicks: end.ticksNumber,
-          selected,
-          speed
-        };
-      }))
-    });
+        clips.push({
+          id: canonicalClipId(type, track.id, index, item.getId(), start.ticksNumber), mediaRef: item.getId(), name,
+          startTicks: start.ticksNumber, endTicks: end.ticksNumber, inTicks: inPoint.ticksNumber,
+          outTicks: outPoint.ticksNumber, selected, speed
+        });
+      }
+      tracks.push({ id: canonicalTrackId(type, track.id), index, type, name: track.name, clips });
+    }
   }
   return tracks;
 }
 
-async function readSelection(selection: TrackItemSelection): Promise<JsonObject[]> {
-  const items = await selection.getTrackItems();
-  return Promise.all(items.map(async item => {
-    const [name, start, end, trackIndex] = await Promise.all([
-      item.getName(), item.getStartTime(), item.getEndTime(), item.getTrackIndex()
-    ]);
-    return { name, startTicks: start.ticksNumber, endTicks: end.ticksNumber, trackIndex };
-  }));
-}
-
 async function sendSnapshot(type = "context.snapshot"): Promise<void> {
-  if (!isOpen()) return;
+  const connection = socket;
+  if (!connection || !isOpen()) return;
   try {
     const payload = await captureSnapshot();
+    if (socket !== connection || !isOpen()) return;
+    lastFullScan = Date.now();
+    if (type !== "hello" && JSON.stringify(payload) === JSON.stringify(lastSnapshot)) return;
+    lastSnapshot = payload;
+    pendingContextAcks += 1;
     send({ type, id: null, baseRevision: revision, payload });
     logEvent("info", "snapshot.sent", { correlationId: connectionId, type, revision });
     setMessage("Live Premiere context is available to localhost MCP clients.");
@@ -325,19 +369,36 @@ async function sendSnapshot(type = "context.snapshot"): Promise<void> {
 }
 
 async function pollPlayhead(): Promise<void> {
-  if (!isOpen()) return;
+  const connection = socket;
+  if (!connection || !isOpen()) return;
   let delay = 1000;
   try {
     const project = await ppro.Project.getActiveProject();
     const sequence = project ? await project.getActiveSequence() : null;
+    if (socket !== connection) return;
+    const timeline = lastSnapshot?.timeline;
+    const projectId = project?.guid.toString() ?? null;
+    const sequenceId = sequence?.guid.toString() ?? null;
+    const changedContext = (timeline?.projectId ?? null) !== projectId || (timeline?.sequenceId ?? null) !== sequenceId;
+    const changedObservers = (observedProject?.guid.toString() ?? null) !== projectId ||
+      (observedSequence?.guid.toString() ?? null) !== sequenceId;
+    if (changedContext || !lastSnapshot || Date.now() - lastFullScan >= 5000) {
+      await sendSnapshot();
+      if (changedObservers) await registerEvents();
+      return;
+    }
+    if (changedObservers) await registerEvents();
     if (sequence) {
       const position = await sequence.getPlayerPosition();
+      if (socket !== connection) return;
       const moved = position.ticksNumber !== lastPlayhead;
       movementSamples = moved ? 4 : Math.max(0, movementSamples - 1);
       delay = movementSamples > 0 ? 125 : 1000;
       if (moved) {
         lastPlayhead = position.ticksNumber;
         playheadLabel.textContent = formatTicks(lastPlayhead);
+        if (lastSnapshot?.timeline) lastSnapshot.timeline.playheadTicks = lastPlayhead;
+        pendingContextAcks += 1;
         send({
           type: "context.delta",
           id: null,
@@ -353,13 +414,15 @@ async function pollPlayhead(): Promise<void> {
   } catch (error) {
     setMessage(`Playhead read failed: ${errorMessage(error)}`);
   } finally {
-    schedulePoll(delay);
+    if (socket === connection && isOpen()) schedulePoll(delay);
   }
 }
 
 function schedulePoll(delay: number): void {
   if (pollTimer !== undefined) window.clearTimeout(pollTimer);
-  pollTimer = window.setTimeout(() => void pollPlayhead(), delay);
+  const connection = socket;
+  if (!connection || !isOpen()) return;
+  pollTimer = window.setTimeout(() => enqueueHostWork(connection, pollPlayhead), delay);
 }
 
 function stopPolling(): void {
@@ -371,27 +434,36 @@ function stopPolling(): void {
 
 function scheduleFullScan(): void {
   if (scanTimer !== undefined) window.clearTimeout(scanTimer);
-  scanTimer = window.setTimeout(() => void sendSnapshot(), 75);
+  const connection = socket;
+  if (!connection || !isOpen()) return;
+  scanTimer = window.setTimeout(() => enqueueHostWork(connection, () => sendSnapshot()), 75);
 }
 
 async function registerEvents(): Promise<void> {
   unregisterEvents();
+  const connection = socket;
   try {
     const project = await ppro.Project.getActiveProject();
     const sequence = project ? await project.getActiveSequence() : null;
-    if (!project || !sequence) return;
-    observedSequence = sequence;
+    if (socket !== connection || !project) return;
+    observedProject = project;
     ppro.EventManager.addEventListener(project, ppro.Constants.ProjectEvent.DIRTY, scheduleFullScan);
     ppro.EventManager.addEventListener(project, ppro.Constants.ProjectEvent.PROJECT_ITEM_SELECTION_CHANGED, scheduleFullScan);
+    if (!sequence) return;
+    observedSequence = sequence;
     ppro.EventManager.addEventListener(sequence, ppro.Constants.SequenceEvent.SELECTION_CHANGED, scheduleFullScan);
     const [videoCount, audioCount] = await Promise.all([sequence.getVideoTrackCount(), sequence.getAudioTrackCount()]);
     for (let index = 0; index < videoCount; index += 1) {
-      const track = await sequence.getVideoTrack(index); observedTracks.push(track);
+      const track = await sequence.getVideoTrack(index);
+      if (socket !== connection) return;
       ppro.EventManager.addEventListener(track, ppro.VideoTrack.EVENT_TRACK_CHANGED, scheduleFullScan);
+      observedTracks.push({ track, event: ppro.VideoTrack.EVENT_TRACK_CHANGED });
     }
     for (let index = 0; index < audioCount; index += 1) {
-      const track = await sequence.getAudioTrack(index); observedTracks.push(track);
+      const track = await sequence.getAudioTrack(index);
+      if (socket !== connection) return;
       ppro.EventManager.addEventListener(track, ppro.AudioTrack.EVENT_TRACK_CHANGED, scheduleFullScan);
+      observedTracks.push({ track, event: ppro.AudioTrack.EVENT_TRACK_CHANGED });
     }
   } catch (error) {
     setMessage(`Event registration failed: ${errorMessage(error)}`);
@@ -399,17 +471,22 @@ async function registerEvents(): Promise<void> {
 }
 
 function unregisterEvents(): void {
+  if (observedProject) {
+    try { ppro.EventManager.removeEventListener(observedProject, ppro.Constants.ProjectEvent.DIRTY, scheduleFullScan); } catch { }
+    try { ppro.EventManager.removeEventListener(observedProject, ppro.Constants.ProjectEvent.PROJECT_ITEM_SELECTION_CHANGED, scheduleFullScan); } catch { }
+  }
   if (observedSequence) {
-    ppro.EventManager.removeEventListener(observedSequence, ppro.Constants.SequenceEvent.SELECTION_CHANGED, scheduleFullScan);
+    try { ppro.EventManager.removeEventListener(observedSequence, ppro.Constants.SequenceEvent.SELECTION_CHANGED, scheduleFullScan); } catch { }
   }
-  for (const track of observedTracks.splice(0)) {
-    ppro.EventManager.removeEventListener(track, ppro.VideoTrack.EVENT_TRACK_CHANGED, scheduleFullScan);
-    ppro.EventManager.removeEventListener(track, ppro.AudioTrack.EVENT_TRACK_CHANGED, scheduleFullScan);
+  for (const { track, event } of observedTracks.splice(0)) {
+    try { ppro.EventManager.removeEventListener(track, event, scheduleFullScan); } catch { }
   }
+  observedProject = null;
   observedSequence = null;
 }
 
 async function receiveCommand(raw: string): Promise<void> {
+  const connection = socket;
   let command: BridgeCommand;
   try { command = JSON.parse(raw) as BridgeCommand; }
   catch {
@@ -417,43 +494,65 @@ async function receiveCommand(raw: string): Promise<void> {
     return;
   }
   if (!command.id) return;
+  const reply = (success: boolean, summary: string, errorCode: string | null, data: JsonObject) => {
+    if (socket === connection) respond(command.id, success, summary, errorCode, data);
+  };
   logEvent("info", "command.received", { correlationId: command.id, type: command.type, baseRevision: command.baseRevision });
 
   try {
+    const mutating = command.type === "timeline.apply" || command.type === "compatibility.call" &&
+      !readOnlyCompatibilityTools.has(String(command.payload?.tool));
+    if (mutating) {
+      await sendSnapshot();
+      if (socket !== connection) return;
+      if (hasRevisionAck && (pendingContextAcks > 0 || command.baseRevision !== revision)) {
+        reply(false, "Timeline changed since it was read. Read the new context and retry.", "stale_revision", {});
+        return;
+      }
+    }
     if (command.type === "timeline.apply") {
       const result = await applyTimelineOperations(command.payload);
-      respond(command.id, true, result, null, {});
-      await sendSnapshot();
+      if (command.payload.dryRun !== true && socket === connection) await sendSnapshot();
+      reply(true, result, null, {});
       return;
     }
     if (command.type === "compatibility.call") {
       const result = await compatibilityCall(command.payload);
-      respond(command.id, result.success, result.summary, result.errorCode, result.data);
-      if (result.success && result.changed) await sendSnapshot();
+      if (result.changed && socket === connection) await sendSnapshot();
+      reply(result.success, result.summary, result.errorCode, result.data);
       return;
     }
-    respond(command.id, false, "Unknown bridge command.", "unknown_command", {});
+    reply(false, "Unknown bridge command.", "unknown_command", {});
   } catch (error) {
     logEvent("error", "command.failed", { correlationId: command.id, type: command.type, error: errorMessage(error) });
-    respond(command.id, false, errorMessage(error), "premiere_error", {});
+    reply(false, errorMessage(error), "premiere_error", {});
   }
 }
 
 async function applyTimelineOperations(payload: JsonObject): Promise<string> {
   const operations = Array.isArray(payload.operations) ? payload.operations as TimelineOperation[] : [];
+  if (operations.length === 0 || operations.some(operation => !isObject(operation) || !isObject(operation.arguments))) {
+    throw new Error("Supply at least one well-formed timeline operation.");
+  }
   const undoLabel = typeof payload.undoLabel === "string" ? payload.undoLabel : "Palmier edit";
   const project = await ppro.Project.getActiveProject();
   const sequence = project ? await project.getActiveSequence() : null;
   if (!project || !sequence) throw new Error("No active Premiere sequence.");
 
-  for (const operation of operations.filter(item => item.type === "set_playhead")) {
-    const ticks = requireNumber(operation.arguments.ticks, "ticks");
-    await sequence.setPlayerPosition(ppro.TickTime.createWithTicks(String(ticks)));
-  }
-
+  const playheadOperations = operations.filter(item => item.type === "set_playhead");
   const actionOperations = operations.filter(item => item.type !== "set_playhead");
-  if (actionOperations.length > 0) {
-    const prepared = await Promise.all(actionOperations.map(operation => prepareAction(sequence, operation)));
+  if (playheadOperations.length > 1 || playheadOperations.length > 0 && actionOperations.length > 0) {
+    throw new Error("Playhead changes must be submitted separately from transactional edits.");
+  }
+  const ticks = playheadOperations.length === 1 ? requireInteger(playheadOperations[0]?.arguments.ticks, "ticks") : undefined;
+  const prepared = await Promise.all(actionOperations.map(operation => prepareAction(sequence, operation)));
+  if (payload.dryRun === true) return `Validated ${operations.length} operation(s).`;
+
+  if (ticks !== undefined) {
+    const applied = await sequence.setPlayerPosition(ppro.TickTime.createWithTicks(String(ticks)));
+    if (!applied) throw new Error("Premiere rejected the playhead position.");
+  }
+  if (prepared.length > 0) {
     project.lockedAccess(() => {
       const actions: Action[] = prepared.map(createAction);
       const committed = project.executeTransaction(compound => {
@@ -468,10 +567,14 @@ async function applyTimelineOperations(payload: JsonObject): Promise<string> {
 async function prepareAction(sequence: Sequence, operation: TimelineOperation): Promise<PreparedActionOperation> {
   if (operation.type === "rename_video_track") {
     const track = requireInteger(operation.arguments.trackIndex, "trackIndex");
+    requireString(operation.arguments.name, "name");
+    if (track >= await sequence.getVideoTrackCount()) throw new Error("Video track index is out of range.");
     return { operation, track: await sequence.getVideoTrack(track) };
   }
   if (operation.type === "rename_audio_track") {
     const track = requireInteger(operation.arguments.trackIndex, "trackIndex");
+    requireString(operation.arguments.name, "name");
+    if (track >= await sequence.getAudioTrackCount()) throw new Error("Audio track index is out of range.");
     return { operation, track: await sequence.getAudioTrack(track) };
   }
   throw new Error(`Unsupported timeline operation: ${operation.type}`);
@@ -485,18 +588,19 @@ function createAction(prepared: PreparedActionOperation): Action {
 async function compatibilityCall(payload: JsonObject): Promise<{ success: boolean; summary: string; errorCode: string | null; data: JsonObject; changed: boolean }> {
   const tool = requireString(payload.tool, "tool");
   const args = isObject(payload.arguments) ? payload.arguments : {};
-  if (["get_timeline", "get_media", "get_multicam", "get_transcript", "list_models"].includes(tool)) {
+  const captureResult = await handleCaptureTool(ppro, tool, args);
+  if (captureResult) return captureResult;
+  const markerResult = await handleMarkerTool(ppro, tool, args);
+  if (markerResult) return markerResult;
+  const projectResult = await handleProjectTool(ppro, tool, args);
+  if (projectResult) return projectResult;
+  const timelineResult = await handleTimelineTool(ppro, tool, args);
+  if (timelineResult) return timelineResult;
+  if (tool === "get_timeline") {
     return { success: true, summary: "Current Premiere context.", errorCode: null, data: await captureSnapshot(), changed: false };
   }
   if (tool === "undo") {
     return { success: false, summary: "Use Premiere Undo until the dedicated Undo API adapter is available.", errorCode: "capability_unavailable", data: {}, changed: false };
-  }
-  if (tool === "import_media") {
-    const paths = Array.isArray(args.paths) ? args.paths.filter(item => typeof item === "string") as string[] : [];
-    const project = await ppro.Project.getActiveProject();
-    if (!project || paths.length === 0) throw new Error("import_media requires paths and an active project.");
-    const success = await project.importFiles(paths, true);
-    return { success, summary: success ? `Imported ${paths.length} file(s).` : "Premiere rejected the import.", errorCode: success ? null : "import_failed", data: {}, changed: success };
   }
   return {
     success: false,
@@ -514,8 +618,6 @@ function respond(id: string, success: boolean, summary: string, errorCode: strin
 function send(message: JsonObject): void {
   if (!isOpen()) return;
   socket?.send(JSON.stringify(message));
-  revision += 1;
-  revisionLabel.textContent = String(revision);
 }
 
 function isOpen(): boolean { return socket?.readyState === WebSocket.OPEN; }
@@ -575,4 +677,4 @@ function firstNonemptyString(...values: unknown[]): string | undefined {
 function isObject(value: unknown): value is JsonObject { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function requireString(value: unknown, name: string): string { if (typeof value !== "string" || !value) throw new Error(`${name} must be a non-empty string.`); return value; }
 function requireNumber(value: unknown, name: string): number { if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${name} must be a number.`); return value; }
-function requireInteger(value: unknown, name: string): number { const number = requireNumber(value, name); if (!Number.isInteger(number) || number < 0) throw new Error(`${name} must be a non-negative integer.`); return number; }
+function requireInteger(value: unknown, name: string): number { const number = requireNumber(value, name); if (!Number.isSafeInteger(number) || number < 0) throw new Error(`${name} must be a non-negative safe integer.`); return number; }

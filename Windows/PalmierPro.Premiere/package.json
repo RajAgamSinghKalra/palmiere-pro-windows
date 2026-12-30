@@ -3,12 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=neutral --format=iife --external:premierepro --external:uxp --external:fs --outfile=dist/panel.js",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node tests/panel-bootstrap.test.cjs"
+    "test": "npm run build && node --test tests/*.test.cjs"
   },
   "devDependencies": {
     "@adobe/premierepro": "26.3.0",
+    "esbuild": "0.25.12",
     "typescript": "5.9.3"
   }
 }
