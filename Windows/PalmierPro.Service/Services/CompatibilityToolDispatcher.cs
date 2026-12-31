@@ -105,18 +105,56 @@ public sealed class CompatibilityToolDispatcher
                 return new(false, tool, snapshot.Revision, "templatePath must be an existing absolute local .mogrt file path.", "invalid_template", JsonDefaults.EmptyObject);
         }
         if (tool == "import_media" && toolArguments.TryGetProperty("source", out var mediaSource) && mediaSource.ValueKind == JsonValueKind.Object &&
-            (mediaSource.TryGetProperty("url", out _) || mediaSource.TryGetProperty("bytes", out _)))
+            mediaSource.TryGetProperty("matte", out var matteElement))
         {
-            var mimeType = ReadString(mediaSource, "mimeType");
+            if (toolArguments.EnumerateObject().Any(field => field.Name is not ("source" or "name")) ||
+                mediaSource.EnumerateObject().Any(field => field.Name != "matte") || matteElement.ValueKind != JsonValueKind.Object ||
+                matteElement.EnumerateObject().Any(field => field.Name is not ("hex" or "aspectRatio")) ||
+                !matteElement.TryGetProperty("hex", out var hexElement) || hexElement.ValueKind != JsonValueKind.String ||
+                (matteElement.TryGetProperty("aspectRatio", out var ratioElement) && ratioElement.ValueKind != JsonValueKind.String))
+                return new(false, tool, snapshot.Revision, "source.matte requires hex and optional aspectRatio; only source.matte and optional name are accepted.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var hex = hexElement.GetString()!.Trim();
+            if (hex.StartsWith('#')) hex = hex[1..];
+            if (hex.Length != 6 || !uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var rgb))
+                return new(false, tool, snapshot.Revision, "source.matte.hex must be a six digit RGB hex color.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var ratio = matteElement.TryGetProperty("aspectRatio", out var aspectElement) ? aspectElement.GetString()!.Trim() : "project";
+            var dimensions = ratio.ToLowerInvariant() switch
+            {
+                "16:9" => (1920, 1080), "9:16" => (1080, 1920), "1:1" => (1080, 1080),
+                "4:3" => (1440, 1080), "9:14" => (1080, 1680), "2.4:1" => (2016, 840),
+                "project" when TrySequenceDimensions(snapshot.Timeline?.TimelineDigest, out var w, out var h) => (w, h),
+                "project" => (0, 0), _ => (-1, -1)
+            };
+            if (dimensions.Item1 <= 0 || dimensions.Item2 <= 0)
+                return new(false, tool, snapshot.Revision, dimensions.Item1 == 0 ? "Project matte requires available sequence dimensions." : "Unknown aspectRatio; use project, 16:9, 9:16, 1:1, 4:3, 9:14, or 2.4:1.", "invalid_arguments", JsonDefaults.EmptyObject);
+            if (dimensions.Item1 > 4096 || dimensions.Item2 > 4096 || (long)dimensions.Item1 * dimensions.Item2 > 8_388_608)
+                return new(false, tool, snapshot.Revision, "Sequence dimensions exceed the matte generation limit.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var name = ReadString(toolArguments, "name") ?? "Matte";
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 150 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name is "." or ".." || (toolArguments.TryGetProperty("name", out _) && ReadString(toolArguments, "name") is null))
+                return new(false, tool, snapshot.Revision, "name must be a valid Windows filename stem of at most 150 characters.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var mattePath = Path.Combine(_paths.Staging, $"{Guid.NewGuid():N}-{name}.png");
+            try
+            {
+                Directory.CreateDirectory(_paths.Staging);
+                await SolidPng.WriteAsync(mattePath, dimensions.Item1, dimensions.Item2, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb, cancellationToken);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            { return new(false, tool, snapshot.Revision, "Could not create the matte PNG.", "asset_staging_failed", JsonDefaults.EmptyObject); }
+            toolArguments = JsonSerializer.SerializeToElement(new { paths = new[] { mattePath } }, JsonDefaults.Options);
+        }
+        if (tool == "import_media" && toolArguments.TryGetProperty("source", out var stagedSource) && stagedSource.ValueKind == JsonValueKind.Object &&
+            (stagedSource.TryGetProperty("url", out _) || stagedSource.TryGetProperty("bytes", out _)))
+        {
+            var mimeType = ReadString(stagedSource, "mimeType");
             var extensions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["video/mp4"] = ".mp4", ["video/quicktime"] = ".mov", ["video/x-matroska"] = ".mkv", ["video/webm"] = ".webm",
                 ["audio/mpeg"] = ".mp3", ["audio/wav"] = ".wav", ["audio/x-wav"] = ".wav", ["audio/aac"] = ".aac", ["audio/mp4"] = ".m4a", ["audio/aiff"] = ".aiff", ["audio/flac"] = ".flac",
                 ["image/png"] = ".png", ["image/jpeg"] = ".jpg", ["image/tiff"] = ".tiff", ["image/webp"] = ".webp", ["image/gif"] = ".gif"
             };
-            var hasUrl = mediaSource.TryGetProperty("url", out var urlElement);
-            var hasBytes = mediaSource.TryGetProperty("bytes", out var bytesElement);
-            if (hasUrl == hasBytes || mediaSource.EnumerateObject().Any(field => field.Name is not ("url" or "bytes" or "mimeType")) || toolArguments.EnumerateObject().Any(field => field.Name is not ("source" or "name")))
+            var hasUrl = stagedSource.TryGetProperty("url", out var urlElement);
+            var hasBytes = stagedSource.TryGetProperty("bytes", out var bytesElement);
+            if (hasUrl == hasBytes || stagedSource.EnumerateObject().Any(field => field.Name is not ("url" or "bytes" or "mimeType")) || toolArguments.EnumerateObject().Any(field => field.Name is not ("source" or "name")))
                 return new(false, tool, snapshot.Revision, "Specify a single URL or inline bytes source, an optional name, and media MIME type. Staged imports currently target the project root.", "invalid_arguments", JsonDefaults.EmptyObject);
             Uri? uri = null;
             if (hasUrl && (urlElement.ValueKind != JsonValueKind.String || !Uri.TryCreate(urlElement.GetString(), UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo)))
@@ -128,7 +166,7 @@ public sealed class CompatibilityToolDispatcher
                 var candidate = Path.GetExtension(uri.LocalPath);
                 if (extensions.Values.Contains(candidate, StringComparer.OrdinalIgnoreCase) || candidate.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) || candidate.Equals(".tif", StringComparison.OrdinalIgnoreCase)) extension = candidate;
             }
-            if (extension is null || (mediaSource.TryGetProperty("mimeType", out _) && mimeType is null))
+            if (extension is null || (stagedSource.TryGetProperty("mimeType", out _) && mimeType is null))
                 return new(false, tool, snapshot.Revision, "Specify a supported source.mimeType or an HTTPS URL with a recognized media extension.", "invalid_arguments", JsonDefaults.EmptyObject);
             var name = ReadString(toolArguments, "name") ?? (uri is not null ? Path.GetFileNameWithoutExtension(uri.LocalPath) : "Imported media");
             if (string.IsNullOrWhiteSpace(name) || name.Length > 150 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name is "." or ".." || (toolArguments.TryGetProperty("name", out _) && ReadString(toolArguments, "name") is null))
@@ -533,4 +571,12 @@ public sealed class CompatibilityToolDispatcher
 
     private static string? ReadString(JsonElement arguments, string name) =>
         arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool TrySequenceDimensions(JsonElement? digest, out int width, out int height)
+    {
+        width = height = 0;
+        if (digest is not { ValueKind: JsonValueKind.Object } value) return false;
+        return (value.TryGetProperty("width", out var w) || value.TryGetProperty("sequenceWidth", out w)) && w.ValueKind == JsonValueKind.Number && w.TryGetInt32(out width) &&
+            (value.TryGetProperty("height", out var h) || value.TryGetProperty("sequenceHeight", out h)) && h.ValueKind == JsonValueKind.Number && h.TryGetInt32(out height) && width > 0 && height > 0;
+    }
 }

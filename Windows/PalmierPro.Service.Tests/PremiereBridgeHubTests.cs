@@ -103,6 +103,19 @@ public sealed class PremiereBridgeHubTests : IAsyncDisposable
             var result = await pending;
             Assert.True(result.Success);
             Assert.Equal("fixture-id", result.Data.GetProperty("mediaRefs")[0].GetString());
+
+            var missingSize = await dispatcher.CallAsync("import_media", JsonSerializer.SerializeToElement(new { source = new { matte = new { hex = "#123456" } } }), CancellationToken.None);
+            Assert.Equal("invalid_arguments", missingSize.ErrorCode);
+            var matteTask = dispatcher.CallAsync("import_media", JsonSerializer.SerializeToElement(new { source = new { matte = new { hex = "#123456", aspectRatio = "1:1" } }, name = "Matte" }), TestContext.Current.CancellationToken);
+            using var matteCommand = JsonDocument.Parse(await socket.ReadSentAsync());
+            var mattePayload = matteCommand.RootElement.GetProperty("payload");
+            var mattePath = mattePayload.GetProperty("arguments").GetProperty("paths")[0].GetString()!;
+            Assert.EndsWith("-Matte.png", mattePath);
+            var media = await new FrameInspectionService(paths).ProbeMediaAsync(mattePath, TestContext.Current.CancellationToken);
+            Assert.Equal(1080, media.Streams[0].Width);
+            Assert.Equal(1080, media.Streams[0].Height);
+            socket.EnqueueText(JsonSerializer.Serialize(new { type = "command.result", id = matteCommand.RootElement.GetProperty("id").GetString(), baseRevision = 1, payload = new { success = true, summary = "Matte imported", data = new { mediaRefs = new[] { "matte-id" } } } }));
+            Assert.True((await matteTask).Success);
         }
         finally
         {
