@@ -70,6 +70,8 @@ cd "palmiere-pro-windows\Windows"
 .\scripts\build.ps1
 ```
 
+The build runs the .NET solution tests and the UXP test suites. If using a portable .NET 10 SDK, pass `-DotnetPath` to `build.ps1`, `run-service.ps1` or `get-pairing-token.ps1`, or set `PALMIER_DOTNET_PATH` to its `dotnet.exe` path.
+
 The build script runs the .NET tests, installs UXP dependencies, type-checks the panel, and creates `PalmierPro.Premiere/dist/index.js`.
 
 ## Run on localhost

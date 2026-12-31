@@ -1,21 +1,29 @@
 param(
-    [switch]$Release
+    [switch]$Release,
+    [string]$DotnetPath
 )
 
 $ErrorActionPreference = 'Stop'
 $windowsRoot = Split-Path $PSScriptRoot -Parent
-$dotnetCandidate = Join-Path $env:USERPROFILE '.dotnet-palmier-10\dotnet.exe'
-$dotnet = if (Test-Path $dotnetCandidate) { $dotnetCandidate } else { (Get-Command dotnet).Source }
+. (Join-Path $PSScriptRoot 'resolve-dotnet.ps1')
+$dotnet = Resolve-PalmierDotnet $DotnetPath
 $configuration = if ($Release) { 'Release' } else { 'Debug' }
 
-& $dotnet test (Join-Path $windowsRoot 'PalmierPro.Windows.slnx') -c $configuration
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Push-Location $windowsRoot
+try {
+    & $dotnet test 'PalmierPro.Windows.slnx' -c $configuration
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+finally { Pop-Location }
 
 Push-Location (Join-Path $windowsRoot 'PalmierPro.Premiere')
 try {
-    npm install
+    npm ci
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     npm run check
-    npm run build
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    npm test
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 finally {
     Pop-Location
