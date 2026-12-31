@@ -22,8 +22,9 @@ public sealed class CompatibilityToolDispatcher
     private readonly LocalProviderService _providers;
     private readonly FrameInspectionService _frames;
     private readonly ComfyJobService _comfy;
+    private readonly AssetStager _assetStager;
 
-    public CompatibilityToolDispatcher(ContextBroker context, PremiereBridgeHub bridge, LocalPaths paths, ContextDatabase database, MediaAnalysisService analysis, LocalProviderService providers, FrameInspectionService frames, ComfyJobService comfy)
+    public CompatibilityToolDispatcher(ContextBroker context, PremiereBridgeHub bridge, LocalPaths paths, ContextDatabase database, MediaAnalysisService analysis, LocalProviderService providers, FrameInspectionService frames, ComfyJobService comfy, AssetStager assetStager)
     {
         _context = context;
         _bridge = bridge;
@@ -33,6 +34,7 @@ public sealed class CompatibilityToolDispatcher
         _providers = providers;
         _frames = frames;
         _comfy = comfy;
+        _assetStager = assetStager;
     }
 
     public async Task<CompatibilityToolResult> CallAsync(
@@ -101,6 +103,50 @@ public sealed class CompatibilityToolDispatcher
             var templatePath = ReadString(toolArguments, "templatePath");
             if (templatePath is null || !Path.IsPathFullyQualified(templatePath) || !File.Exists(templatePath) || !string.Equals(Path.GetExtension(templatePath), ".mogrt", StringComparison.OrdinalIgnoreCase))
                 return new(false, tool, snapshot.Revision, "templatePath must be an existing absolute local .mogrt file path.", "invalid_template", JsonDefaults.EmptyObject);
+        }
+        if (tool == "import_media" && toolArguments.TryGetProperty("source", out var mediaSource) && mediaSource.ValueKind == JsonValueKind.Object &&
+            (mediaSource.TryGetProperty("url", out _) || mediaSource.TryGetProperty("bytes", out _)))
+        {
+            var mimeType = ReadString(mediaSource, "mimeType");
+            var extensions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["video/mp4"] = ".mp4", ["video/quicktime"] = ".mov", ["video/x-matroska"] = ".mkv", ["video/webm"] = ".webm",
+                ["audio/mpeg"] = ".mp3", ["audio/wav"] = ".wav", ["audio/x-wav"] = ".wav", ["audio/aac"] = ".aac", ["audio/mp4"] = ".m4a", ["audio/aiff"] = ".aiff", ["audio/flac"] = ".flac",
+                ["image/png"] = ".png", ["image/jpeg"] = ".jpg", ["image/tiff"] = ".tiff", ["image/webp"] = ".webp", ["image/gif"] = ".gif"
+            };
+            var hasUrl = mediaSource.TryGetProperty("url", out var urlElement);
+            var hasBytes = mediaSource.TryGetProperty("bytes", out var bytesElement);
+            if (hasUrl == hasBytes || mediaSource.EnumerateObject().Any(field => field.Name is not ("url" or "bytes" or "mimeType")) || toolArguments.EnumerateObject().Any(field => field.Name is not ("source" or "name")))
+                return new(false, tool, snapshot.Revision, "Specify a single URL or inline bytes source, an optional name, and media MIME type. Staged imports currently target the project root.", "invalid_arguments", JsonDefaults.EmptyObject);
+            Uri? uri = null;
+            if (hasUrl && (urlElement.ValueKind != JsonValueKind.String || !Uri.TryCreate(urlElement.GetString(), UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo)))
+                return new(false, tool, snapshot.Revision, "source.url must be an absolute HTTPS URL without embedded credentials.", "invalid_arguments", JsonDefaults.EmptyObject);
+            string? extension = null;
+            if (mimeType is not null) extensions.TryGetValue(mimeType, out extension);
+            else if (uri is not null)
+            {
+                var candidate = Path.GetExtension(uri.LocalPath);
+                if (extensions.Values.Contains(candidate, StringComparer.OrdinalIgnoreCase) || candidate.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) || candidate.Equals(".tif", StringComparison.OrdinalIgnoreCase)) extension = candidate;
+            }
+            if (extension is null || (mediaSource.TryGetProperty("mimeType", out _) && mimeType is null))
+                return new(false, tool, snapshot.Revision, "Specify a supported source.mimeType or an HTTPS URL with a recognized media extension.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var name = ReadString(toolArguments, "name") ?? (uri is not null ? Path.GetFileNameWithoutExtension(uri.LocalPath) : "Imported media");
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 150 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name is "." or ".." || (toolArguments.TryGetProperty("name", out _) && ReadString(toolArguments, "name") is null))
+                return new(false, tool, snapshot.Revision, "name must be a valid Windows filename stem of at most 150 characters.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var filename = name.EndsWith(extension, StringComparison.OrdinalIgnoreCase) ? name : name + extension;
+            StagedAsset staged;
+            try
+            {
+                if (uri is not null) staged = await _assetStager.StageUrlAsync(uri, filename, cancellationToken);
+                else
+                {
+                    if (bytesElement.ValueKind != JsonValueKind.String) return new(false, tool, snapshot.Revision, "source.bytes must be a strict base64 string.", "invalid_arguments", JsonDefaults.EmptyObject);
+                    staged = await _assetStager.StageBase64Async(bytesElement.GetString()!, filename, cancellationToken);
+                }
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException or ArgumentException)
+            { return new(false, tool, snapshot.Revision, error is HttpRequestException ? "HTTPS asset download failed." : error.Message, "asset_staging_failed", JsonDefaults.EmptyObject); }
+            toolArguments = JsonSerializer.SerializeToElement(new { paths = new[] { staged.LocalPath } }, JsonDefaults.Options);
         }
         string? capturePath = null;
         if (tool == "capture_frame")

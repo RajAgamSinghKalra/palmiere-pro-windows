@@ -44,7 +44,7 @@ public sealed class ExportReceiptTests : IAsyncDisposable
         var broker = new ContextBroker(database, Microsoft.Extensions.Options.Options.Create(new PalmierOptions()));
         var bridge = new PremiereBridgeHub(broker, database, NullLogger<PremiereBridgeHub>.Instance);
         using var httpClient = new HttpClient();
-        var dispatcher = new CompatibilityToolDispatcher(broker, bridge, paths, database, new MediaAnalysisService(), new LocalProviderService(httpClient), new FrameInspectionService(paths), new ComfyJobService(httpClient));
+        var dispatcher = new CompatibilityToolDispatcher(broker, bridge, paths, database, new MediaAnalysisService(), new LocalProviderService(httpClient), new FrameInspectionService(paths), new ComfyJobService(httpClient), new AssetStager(paths, Microsoft.Extensions.Options.Options.Create(new PalmierOptions()), new ExistingClientFactory(httpClient)));
         await database.TryReserveExportAsync("fixture", Path.Combine(paths.Staging, "cut.fcpxml"), new { mode = "fcpxml" }, CancellationToken.None);
         var result = await dispatcher.CallAsync("manage_exports", JsonSerializer.SerializeToElement(new { action = "list" }), CancellationToken.None);
         Assert.True(result.Success);
@@ -55,5 +55,10 @@ public sealed class ExportReceiptTests : IAsyncDisposable
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, true);
         return ValueTask.CompletedTask;
+    }
+
+    private sealed class ExistingClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
     }
 }

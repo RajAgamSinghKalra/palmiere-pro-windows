@@ -49,7 +49,51 @@ public sealed class AssetStager
         }
     }
 
-    private async Task<StagedAsset> DownloadAsync(Uri uri, CancellationToken cancellationToken)
+    public async Task<StagedAsset> StageBytesAsync(ReadOnlyMemory<byte> bytes, string fileName, CancellationToken cancellationToken)
+    {
+        if (bytes.Length == 0) throw new InvalidOperationException("Inline asset must not be empty.");
+        if (bytes.Length > _options.MaxStagedAssetBytes) throw new InvalidOperationException("Asset exceeds the configured staging limit.");
+        var safeName = SanitizeName(Path.GetFileName(fileName));
+        if (string.IsNullOrWhiteSpace(safeName) || safeName is "." or "..") throw new ArgumentException("A valid asset filename is required.", nameof(fileName));
+        var id = Guid.NewGuid().ToString("N");
+        var target = Path.Combine(_paths.Staging, $"{id}-{safeName}");
+        var completed = false;
+        try
+        {
+            await using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+                await output.WriteAsync(bytes, cancellationToken);
+            var staged = await DescribeAsync(id, target, cancellationToken);
+            completed = true;
+            return staged;
+        }
+        finally { if (!completed && File.Exists(target)) File.Delete(target); }
+    }
+
+    public Task<StagedAsset> StageBase64Async(string encoded, string fileName, CancellationToken cancellationToken)
+    {
+        var maxEncodedLength = Math.Min(15L * 1024 * 1024, ((_options.MaxStagedAssetBytes + 2) / 3) * 4);
+        if (encoded.Length == 0 || encoded.Length > maxEncodedLength || encoded.Length % 4 != 0 ||
+            encoded.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '+' or '/' or '=')))
+            throw new ArgumentException("Inline asset must be strict padded base64 within the configured staging limit.", nameof(encoded));
+        var padding = encoded.IndexOf('=');
+        if (padding >= 0 && (padding < encoded.Length - 2 || encoded[padding..].Any(character => character != '=')))
+            throw new ArgumentException("Inline asset must be strict padded base64.", nameof(encoded));
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(encoded); }
+        catch (FormatException) { throw new ArgumentException("Inline asset must be strict padded base64.", nameof(encoded)); }
+        if (Convert.ToBase64String(bytes) != encoded) throw new ArgumentException("Inline asset must use canonical padded base64.", nameof(encoded));
+        return StageBytesAsync(bytes, fileName, cancellationToken);
+    }
+
+    public async Task<StagedAsset> StageUrlAsync(Uri uri, string fileName, CancellationToken cancellationToken)
+    {
+        if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo)) throw new ArgumentException("Asset URL must use HTTPS without embedded credentials.", nameof(uri));
+        var safeName = SanitizeName(Path.GetFileName(fileName));
+        if (string.IsNullOrWhiteSpace(safeName) || safeName is "." or "..") throw new ArgumentException("A valid asset filename is required.", nameof(fileName));
+        return await DownloadAsync(uri, cancellationToken, safeName);
+    }
+
+    private async Task<StagedAsset> DownloadAsync(Uri uri, CancellationToken cancellationToken, string? fileName = null)
     {
         var client = _httpClientFactory.CreateClient(nameof(AssetStager));
         using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -60,7 +104,7 @@ public sealed class AssetStager
         }
 
         var id = Guid.NewGuid().ToString("N");
-        var name = SanitizeName(Path.GetFileName(uri.LocalPath));
+        var name = fileName ?? SanitizeName(Path.GetFileName(uri.LocalPath));
         if (string.IsNullOrWhiteSpace(name)) name = "asset.bin";
         var target = Path.Combine(_paths.Staging, $"{id}-{name}");
         var completed = false;
