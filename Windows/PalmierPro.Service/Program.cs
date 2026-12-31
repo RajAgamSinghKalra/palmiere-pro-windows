@@ -121,6 +121,8 @@ app.MapGet("/health", (ContextBroker context, PremiereBridgeHub bridge, IOptions
     service = "palmier-pro-windows",
     version = typeof(Program).Assembly.GetName().Version?.ToString(),
     premiereConnected = bridge.IsConnected,
+    premiereResponsive = bridge.IsResponsive,
+    lastHostContact = bridge.LastHostContact,
     revision = context.Snapshot.Revision,
     mcp = $"http://127.0.0.1:{options.Value.McpPort}/mcp",
     bridge = $"ws://127.0.0.1:{options.Value.BridgePort}/bridge",

@@ -19,6 +19,8 @@ public sealed class PremiereBridgeHub
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly Lock _socketGate = new();
     private WebSocket? _socket;
+    private DateTimeOffset? _lastHostContact;
+    private static readonly TimeSpan HostStaleAfter = TimeSpan.FromSeconds(20);
 
     public PremiereBridgeHub(ContextBroker context, ContextDatabase database, ILogger<PremiereBridgeHub> logger)
     {
@@ -32,6 +34,16 @@ public sealed class PremiereBridgeHub
         get { lock (_socketGate) return _socket?.State == WebSocketState.Open; }
     }
 
+    public DateTimeOffset? LastHostContact
+    {
+        get { lock (_socketGate) return _lastHostContact; }
+    }
+
+    public bool IsResponsive
+    {
+        get { lock (_socketGate) return _socket?.State == WebSocketState.Open && _lastHostContact is { } contact && DateTimeOffset.UtcNow - contact <= HostStaleAfter; }
+    }
+
     public async Task AcceptAsync(WebSocket socket, CancellationToken cancellationToken)
     {
         WebSocket? replaced;
@@ -42,6 +54,7 @@ public sealed class PremiereBridgeHub
             {
                 replaced = _socket;
                 _socket = socket;
+                _lastHostContact = null;
             }
         }
         finally { _lifecycleGate.Release(); }
@@ -70,7 +83,7 @@ public sealed class PremiereBridgeHub
             {
                 lock (_socketGate)
                 {
-                    if (ReferenceEquals(_socket, socket)) { _socket = null; wasCurrent = true; }
+                    if (ReferenceEquals(_socket, socket)) { _socket = null; _lastHostContact = null; wasCurrent = true; }
                 }
                 FailPending(socket, "premiere_disconnected");
                 if (wasCurrent)
@@ -201,13 +214,19 @@ public sealed class PremiereBridgeHub
                     try
                     {
                         if (IsCurrentOpenSocket(socket))
+                        {
+                            RecordHostContact(socket);
                             snapshot = await _context.ApplySnapshotAsync(payload.Host, payload.Timeline, payload.Capabilities, cancellationToken);
+                        }
                     }
                     finally { _lifecycleGate.Release(); }
                     if (snapshot is not null) await SendContextAckAsync(socket, snapshot.Revision, cancellationToken);
                 }
                 break;
             }
+            case "context.heartbeat":
+                if (message.Payload.ValueKind == JsonValueKind.Object && IsCurrentOpenSocket(socket)) RecordHostContact(socket);
+                break;
             case "context.delta":
             {
                 var payload = message.Payload.Deserialize<DeltaPayload>(JsonDefaults.Options);
@@ -218,7 +237,10 @@ public sealed class PremiereBridgeHub
                     try
                     {
                         if (IsCurrentOpenSocket(socket))
+                        {
+                            RecordHostContact(socket);
                             snapshot = await _context.ApplyDeltaAsync(payload.Changes, payload.InvalidatedRanges, payload.Timeline, cancellationToken);
+                        }
                     }
                     finally { _lifecycleGate.Release(); }
                     if (snapshot is not null) await SendContextAckAsync(socket, snapshot.Revision, cancellationToken);
@@ -229,6 +251,8 @@ public sealed class PremiereBridgeHub
             {
                 if (message.Id is null || !_pending.TryGetValue(message.Id, out var pending) || !ReferenceEquals(pending.Socket, socket)) break;
                 var payload = message.Payload.Deserialize<CommandResultPayload>(JsonDefaults.Options);
+                if (payload is null) break;
+                RecordHostContact(socket);
                 pending.Completion.TrySetResult(new(
                     message.Id,
                     payload?.Success ?? false,
@@ -266,6 +290,13 @@ public sealed class PremiereBridgeHub
     private bool IsCurrentOpenSocket(WebSocket socket)
     {
         lock (_socketGate) return ReferenceEquals(_socket, socket) && socket.State == WebSocketState.Open;
+    }
+
+    private void RecordHostContact(WebSocket socket)
+    {
+        lock (_socketGate)
+            if (ReferenceEquals(_socket, socket) && socket.State == WebSocketState.Open)
+                _lastHostContact = DateTimeOffset.UtcNow;
     }
 
     private void FailPending(WebSocket socket, string errorCode)

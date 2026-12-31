@@ -76,6 +76,9 @@ async function run() {
   assert.equal(messages.at(-1).type, "context.delta");
   assert.equal(messages.at(-1).payload.changes[0].value, 800);
   ack(12);
+  await vm.runInContext("sendSnapshot()", context);
+  assert.equal(messages.at(-1).type, "context.heartbeat");
+  assert.equal(messages.at(-1).baseRevision, 12);
   connection.emit("message", { data: JSON.stringify({ type: "timeline.apply", id: "dry-run", baseRevision: 12,
     payload: { dryRun: true, operations: [{ type: "rename_video_track", arguments: { trackIndex: 0, name: "Proof" } }] } }) });
   await vm.runInContext("hostQueue", context);

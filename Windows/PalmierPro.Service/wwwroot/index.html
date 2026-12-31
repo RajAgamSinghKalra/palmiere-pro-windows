@@ -36,7 +36,7 @@
       try {
         const data = await fetch('/health').then(response => response.json());
         status.textContent = 'Service online'; status.classList.add('online');
-        document.querySelector('#premiere').textContent = data.premiereConnected ? 'Premiere connected.' : 'Waiting for Premiere.';
+        document.querySelector('#premiere').textContent = !data.premiereConnected ? 'Waiting for Premiere.' : data.premiereResponsive ? 'Premiere connected and responsive.' : 'Premiere connected, but host updates have stalled.';
         document.querySelector('#revision').textContent = `Revision ${data.revision}`;
         document.querySelector('#mcp').textContent = data.mcp;
       } catch { status.textContent = 'Unavailable'; status.classList.remove('online'); }

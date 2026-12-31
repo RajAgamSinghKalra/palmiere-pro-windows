@@ -26,4 +26,6 @@ The service registers all 50 published upstream MCP tool names and nine Windows 
 
 The automated tests exercise service transport/replacement, revision handling, exports, provider request validation, signal analysis, actual FFmpeg frame extraction, and typed host-action fixtures. A successful mock host fixture establishes request/transaction behavior; the corresponding operation must also be exercised on a disposable Premiere project to confirm runtime assumptions.
 
+The `/health` endpoint reports `premiereConnected` for the authenticated bridge socket and `premiereResponsive` for recent host communication. Unchanged successful host reads send a heartbeat without advancing the revision. Host communication older than 20 seconds is reported as stale, and the status page displays a connected-but-stalled host.
+
 The Windows smoke test on Premiere 26.3.0 confirmed panel loading and pairing, MCP negotiation and tool listing, project inventory, disposable `.prproj` creation, and source image inspection through the service. Premiere became unresponsive during subsequent sequence creation. A fresh Premiere session paired successfully afterward. Timeline mutations, native exports, and effect changes still need live readback on a working disposable sequence. Local ComfyUI and Ollama were offline during the smoke test.

@@ -34,16 +34,24 @@ public sealed class PremiereBridgeHubTests : IAsyncDisposable
             Assert.Equal("context.ack", ackJson.RootElement.GetProperty("type").GetString());
             Assert.Equal(1, ackJson.RootElement.GetProperty("payload").GetProperty("revision").GetInt64());
         }
+        Assert.True(hub.IsResponsive);
+        Assert.NotNull(hub.LastHostContact);
+        var revisionAfterSnapshot = context.Snapshot.Revision;
+        first.EnqueueText("""{"type":"context.heartbeat","id":null,"baseRevision":1,"payload":{}}""");
+        await Task.Delay(20, TestContext.Current.CancellationToken);
+        Assert.Equal(revisionAfterSnapshot, context.Snapshot.Revision);
 
         var commandTask = hub.SendCommandAsync("timeline.apply", 1, new { dryRun = true }, TimeSpan.FromSeconds(10), CancellationToken.None);
         await first.ReadSentAsync(); // command is now pending on this socket
 
         var second = new TestWebSocket();
         var secondLoop = hub.AcceptAsync(second, CancellationToken.None);
+        Assert.False(hub.IsResponsive); // replacement has not yet reported a valid host message
         second.EnqueueText("""
             {"type":"hello","id":null,"baseRevision":1,"payload":{"host":{"host":"Premiere Pro","version":"26.3","os":"Windows","adapter":"test","features":[]},"timeline":null,"capabilities":["timeline.validate"]}}
             """);
         var secondAck = await second.ReadSentAsync();
+        Assert.True(hub.IsResponsive);
         var pendingResult = await commandTask;
         await firstLoop.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
 

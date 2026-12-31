@@ -362,7 +362,10 @@ async function sendSnapshot(type = "context.snapshot"): Promise<void> {
     const payload = await captureSnapshot();
     if (socket !== connection || !isOpen()) return;
     lastFullScan = Date.now();
-    if (type !== "hello" && JSON.stringify(payload) === JSON.stringify(lastSnapshot)) return;
+    if (type !== "hello" && JSON.stringify(payload) === JSON.stringify(lastSnapshot)) {
+      send({ type: "context.heartbeat", id: null, baseRevision: revision, payload: {} });
+      return;
+    }
     lastSnapshot = payload;
     pendingContextAcks += 1;
     send({ type, id: null, baseRevision: revision, payload });
