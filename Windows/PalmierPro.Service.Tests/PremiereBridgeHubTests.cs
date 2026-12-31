@@ -61,6 +61,61 @@ public sealed class PremiereBridgeHubTests : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
+    [Fact]
+    public async Task CompatibilityDispatchGuardsProjectDestinationAndImportsStagedInlineMedia()
+    {
+        var paths = new LocalPaths(_root);
+        var database = new ContextDatabase(paths);
+        await database.InitializeAsync(CancellationToken.None);
+        var options = Microsoft.Extensions.Options.Options.Create(new PalmierOptions());
+        var context = new ContextBroker(database, options);
+        var hub = new PremiereBridgeHub(context, database, NullLogger<PremiereBridgeHub>.Instance);
+        using var client = new HttpClient();
+        var dispatcher = new CompatibilityToolDispatcher(context, hub, paths, database, new MediaAnalysisService(), new LocalProviderService(client), new FrameInspectionService(paths), new ComfyJobService(client), new AssetStager(paths, options, new FixtureClientFactory(client)));
+        using var socket = new TestWebSocket();
+        var loop = hub.AcceptAsync(socket, CancellationToken.None);
+        socket.EnqueueText("""
+            {"type":"hello","id":null,"baseRevision":0,"payload":{"host":{"host":"Premiere Pro","version":"26.3","os":"Windows","adapter":"test","features":[]},"timeline":null,"capabilities":[]}}
+            """);
+        await socket.ReadSentAsync();
+        try
+        {
+            var existing = Path.Combine(paths.Staging, "existing.prproj");
+            await File.WriteAllTextAsync(existing, "keep", TestContext.Current.CancellationToken);
+            var blocked = await dispatcher.CallAsync("manage_project", JsonSerializer.SerializeToElement(new { action = "create", path = existing }), CancellationToken.None);
+            Assert.Equal("destination_exists", blocked.ErrorCode);
+            Assert.Equal("keep", File.ReadAllText(existing));
+
+            var badCapture = await dispatcher.CallAsync("capture_frame", JsonSerializer.SerializeToElement(new { mediaPath = existing, sourceSeconds = "wrong" }), CancellationToken.None);
+            Assert.Equal("invalid_arguments", badCapture.ErrorCode);
+
+            var invalid = await dispatcher.CallAsync("import_media", JsonSerializer.SerializeToElement(new { source = new { bytes = "AQID", mimeType = "image/png", path = existing } }), CancellationToken.None);
+            Assert.Equal("invalid_arguments", invalid.ErrorCode);
+            var pending = dispatcher.CallAsync("import_media", JsonSerializer.SerializeToElement(new { source = new { bytes = "AQID", mimeType = "image/png" }, name = "Fixture" }), TestContext.Current.CancellationToken);
+            using var command = JsonDocument.Parse(await socket.ReadSentAsync());
+            var payload = command.RootElement.GetProperty("payload");
+            Assert.Equal("import_media", payload.GetProperty("tool").GetString());
+            var staged = payload.GetProperty("arguments").GetProperty("paths")[0].GetString()!;
+            Assert.StartsWith(paths.Staging, staged, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith("-Fixture.png", staged);
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(staged));
+            socket.EnqueueText(JsonSerializer.Serialize(new { type = "command.result", id = command.RootElement.GetProperty("id").GetString(), baseRevision = 1, payload = new { success = true, summary = "Fixture imported", data = new { mediaRefs = new[] { "fixture-id" } } } }));
+            var result = await pending;
+            Assert.True(result.Success);
+            Assert.Equal("fixture-id", result.Data.GetProperty("mediaRefs")[0].GetString());
+        }
+        finally
+        {
+            socket.EnqueueClose();
+            await loop.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        }
+    }
+
+    private sealed class FixtureClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
     private sealed class TestWebSocket : WebSocket
     {
         private readonly System.Threading.Channels.Channel<Inbound> _inbound = System.Threading.Channels.Channel.CreateUnbounded<Inbound>();
