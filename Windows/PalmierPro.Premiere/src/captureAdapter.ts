@@ -5,6 +5,7 @@ type JsonObject = Record<string, unknown>;
 type ToolResult = { success: boolean; summary: string; errorCode: string | null; data: JsonObject; changed: boolean };
 
 export async function handleCaptureTool(ppro: premierepro, tool: string, args: JsonObject): Promise<ToolResult | undefined> {
+  if (tool === "inspect_timeline") return inspectTimeline(ppro, args);
   if (tool !== "capture_frame") return undefined;
   if (args.mediaRef !== undefined || args.sourceSeconds !== undefined) {
     return failure("capability_unavailable", "Raw source-frame capture is currently unavailable; specify timelineFrame for a composited sequence frame.");
@@ -43,6 +44,44 @@ export async function handleCaptureTool(ppro: premierepro, tool: string, args: J
     data: { ...imported.data, mediaRef: asset.mediaRef, name: asset.name, path: args.capturePath, mimeType: "image/png", width: frameSize.width, height: frameSize.height,
       capturedFrom: { timelineId: sequence.guid.toString(), timelineFrame: args.timelineFrame } }
   };
+}
+
+async function inspectTimeline(ppro: premierepro, args: JsonObject): Promise<ToolResult> {
+  const frames = args.frames;
+  if (!Array.isArray(frames) || frames.length < 1 || frames.length > 12) {
+    return failure("invalid_arguments", "The service must allocate between one and twelve timeline frame requests.");
+  }
+  const project = await ppro.Project.getActiveProject();
+  const sequence = await project?.getActiveSequence();
+  if (!sequence) return failure("no_active_sequence", "Open a Premiere sequence first.");
+  const [timebase, size, end] = await Promise.all([sequence.getTimebase(), sequence.getFrameSize(), sequence.getEndTime()]);
+  const ticksPerFrame = Number(timebase);
+  if (!Number.isSafeInteger(ticksPerFrame) || ticksPerFrame <= 0 || size.width <= 0 || size.height <= 0) {
+    return failure("invalid_sequence_settings", "Premiere returned invalid sequence geometry or timebase.");
+  }
+  const scale = Math.min(1, 960 / Math.max(size.width, size.height));
+  const width = Math.max(1, Math.round(size.width * scale));
+  const height = Math.max(1, Math.round(size.height * scale));
+  const validated: Array<{ frame: number; ticks: number; path: string }> = [];
+  for (const entry of frames) {
+    if (typeof entry !== "object" || entry === null || typeof entry.frame !== "number" || !Number.isSafeInteger(entry.frame) || entry.frame < 0 ||
+        typeof entry.path !== "string" || !/^[A-Za-z]:[\\/].+\.png$/i.test(entry.path)) {
+      return failure("invalid_arguments", "Each timeline frame requires a non-negative frame number and a service-allocated PNG path.");
+    }
+    const ticks = entry.frame * ticksPerFrame;
+    if (!Number.isSafeInteger(ticks) || ticks >= end.ticksNumber) return failure("frame_out_of_range", "A requested frame is outside the active sequence.");
+    validated.push({ frame: entry.frame, ticks, path: entry.path });
+  }
+  const rendered: JsonObject[] = [];
+  for (const entry of validated) {
+    const path = entry.path.replace(/\\/g, "/");
+    const directory = path.slice(0, path.lastIndexOf("/") + 1);
+    const success = await ppro.Exporter.exportSequenceFrame(sequence, ppro.TickTime.createWithTicks(String(entry.ticks)), path, directory, width, height);
+    if (!success) return { ...failure("capture_failed", `Premiere could not render timeline frame ${entry.frame}.`), data: { frames: rendered } };
+    rendered.push({ frame: entry.frame, path: entry.path, width, height, mimeType: "image/png" });
+  }
+  return { success: true, summary: "Rendered composited Premiere timeline frames without changing the project.", errorCode: null, changed: false,
+    data: { timelineId: sequence.guid.toString(), frames: rendered, sourceWidth: size.width, sourceHeight: size.height, coordinateGrid: false } };
 }
 
 function failure(errorCode: string, summary: string): ToolResult {

@@ -150,6 +150,8 @@ Core tools currently exposed:
 - `stage_asset`
 - `plugin_search`
 - `plugin_inspect`
+- `discover_effects`
+- `analyze_silence`
 
 Implemented Premiere behavior currently includes:
 
@@ -163,6 +165,12 @@ Implemented Premiere behavior currently includes:
 - Local-file import, active-project and sequence management, media inventory, filename search, and basic metadata inspection
 - Sequence settings, bin creation/renaming and item moves, track renaming, and constrained clip insertion, overwrite, removal, timing changes and ripple deletion
 - Native sequence markers and composited timeline-frame capture/import
+- Composited timeline and raw-source preview inspection with bounded MCP PNG image responses
+- Native effects, numeric component keyframes and color-property inspection; explicit static numeric setting copies
+- Project saving/closing with Premiere's dirty-project prompt, timeline duplication, multicam inventory, and insertion of existing MOGRT templates
+- Existing Premiere source transcript retrieval and optional native transcription, local FFmpeg silence/onset analysis
+- Native FCPXML and preset-based AME export submission with persistent job receipts
+- Local Ollama/ComfyUI model discovery and explicit ComfyUI workflow submission, status, and result staging when the provider is running
 - Local-path and HTTPS asset staging with SHA-256 descriptions
 
 The service also publishes 50 upstream compatibility aliases, including project, timeline, media, captions, color, effects, audio, generation, and export names. Any alias without a Premiere adapter returns `capability_not_implemented`. The newly added adapters have automated fixture coverage; operation-specific confirmation in a real Premiere project remains a release gate.
@@ -171,9 +179,12 @@ Current important limitations:
 
 - The compatibility adapters support subsets of the original tool schemas; consult `get_capabilities` and the operation result for constraints. Clip IDs are scoped to the timeline revision when Premiere has no stable clip-instance ID.
 - Multi-clip placement, cross-track clip moves, arbitrary range splitting, and Premiere-native clip linking remain unavailable. Marker review status and arbitrary hex colors are unavailable.
-- Automatic frame inspection, transcript indexing, Hindi ASR, generation providers, plugin installation, packaging, and a ChatGPT tunnel are planned rather than shipped.
+- Timeline-relative transcript mapping, word-aligned removal, arbitrary caption/text creation, true beat/downbeat analysis, and upstream hosted generation models remain unavailable. Local ComfyUI generation requires a running installation and a supplied API-format workflow. Premiere transcription language support depends on the host.
+- Signed plugin installation, packaging, and a ChatGPT tunnel remain planned.
 - Plugin discovery exists, and Wasmtime is included as a runtime dependency, but signed installation and sandbox execution are not complete.
 - The panel never sends frames or media bytes unsolicited.
+
+See the [Windows capability matrix](Windows/CAPABILITIES.md) for supported argument shapes, provider dependencies, and remaining limitations.
 
 ## Local data and security
 

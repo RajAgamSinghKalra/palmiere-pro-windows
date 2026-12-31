@@ -2,6 +2,10 @@ import { handleMarkerTool, readSequenceMarkers } from "./markerAdapter";
 import { canonicalClipId, canonicalTrackId, handleTimelineTool } from "./timelineAdapter";
 import { handleProjectTool } from "./projectAdapter";
 import { handleCaptureTool } from "./captureAdapter";
+import { handleTranscriptTool } from "./transcriptAdapter";
+import { handleExportTool } from "./exportAdapter";
+import { handleEffectTool } from "./effectAdapter";
+import { handleAdvancedTool } from "./advancedAdapter";
 
 type Action = import("@adobe/premierepro").Action;
 type AudioTrack = import("@adobe/premierepro").AudioTrack;
@@ -31,7 +35,9 @@ const capabilities = [
   "premiere.undo_transactions",
   "manage_markers", "capture_frame", "manage_project", "get_media", "inspect_media", "search_media", "import_media", "organize_media",
   "create_timeline", "set_active_timeline", "set_project_settings", "manage_tracks", "add_clips",
-  "insert_clips", "remove_clips", "set_clip_properties", "ripple_delete_ranges"
+  "insert_clips", "remove_clips", "set_clip_properties", "ripple_delete_ranges", "get_transcript",
+  "export_project", "apply_effect", "discover_effects", "set_keyframes", "get_multicam", "add_texts", "inspect_timeline",
+  "copy_clip_settings", "apply_color", "inspect_color"
 ];
 
 type JsonObject = Record<string, unknown>;
@@ -55,7 +61,7 @@ type PreparedActionOperation = {
 
 const readOnlyCompatibilityTools = new Set([
   "get_timeline", "inspect_timeline", "get_media", "inspect_media", "search_media",
-  "get_multicam", "get_transcript", "detect_beats", "inspect_color", "list_models"
+  "get_multicam", "get_transcript", "detect_beats", "inspect_color", "list_models", "discover_effects"
 ]);
 
 type ClipDigest = {
@@ -500,8 +506,9 @@ async function receiveCommand(raw: string): Promise<void> {
   logEvent("info", "command.received", { correlationId: command.id, type: command.type, baseRevision: command.baseRevision });
 
   try {
+    const toolArguments = isObject(command.payload?.arguments) ? command.payload.arguments : {};
     const mutating = command.type === "timeline.apply" || command.type === "compatibility.call" &&
-      !readOnlyCompatibilityTools.has(String(command.payload?.tool));
+      (!readOnlyCompatibilityTools.has(String(command.payload?.tool)) || command.payload?.tool === "get_transcript" && toolArguments.transcribe === true);
     if (mutating) {
       await sendSnapshot();
       if (socket !== connection) return;
@@ -590,6 +597,14 @@ async function compatibilityCall(payload: JsonObject): Promise<{ success: boolea
   const args = isObject(payload.arguments) ? payload.arguments : {};
   const captureResult = await handleCaptureTool(ppro, tool, args);
   if (captureResult) return captureResult;
+  const transcriptResult = await handleTranscriptTool(ppro, tool, args);
+  if (transcriptResult) return transcriptResult;
+  const exportResult = await handleExportTool(ppro, tool, args);
+  if (exportResult) return exportResult;
+  const effectResult = await handleEffectTool(ppro, tool, args);
+  if (effectResult) return effectResult;
+  const advancedResult = await handleAdvancedTool(ppro, tool, args);
+  if (advancedResult) return advancedResult;
   const markerResult = await handleMarkerTool(ppro, tool, args);
   if (markerResult) return markerResult;
   const projectResult = await handleProjectTool(ppro, tool, args);

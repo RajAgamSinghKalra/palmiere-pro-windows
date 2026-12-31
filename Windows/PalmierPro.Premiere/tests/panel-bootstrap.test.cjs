@@ -24,6 +24,10 @@ function loadPanel(premiereVersion, uxpVersion) {
       if (name === "./projectAdapter") return require("../dist/projectAdapter.js");
       if (name === "./timelineAdapter") return require("../dist/timelineAdapter.js");
       if (name === "./captureAdapter") return require("../dist/captureAdapter.js");
+      if (name === "./transcriptAdapter") return require("../dist/transcriptAdapter.js");
+      if (name === "./exportAdapter") return require("../dist/exportAdapter.js");
+      if (name === "./effectAdapter") return require("../dist/effectAdapter.js");
+      if (name === "./advancedAdapter") return require("../dist/advancedAdapter.js");
       throw new Error(`Unexpected module: ${name}`);
     },
     document: { getElementById: () => element },

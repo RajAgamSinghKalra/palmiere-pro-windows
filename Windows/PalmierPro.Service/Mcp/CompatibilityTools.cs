@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Text.Json;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using PalmierPro.Windows.Infrastructure;
 using PalmierPro.Windows.Services;
 
 namespace PalmierPro.Windows.Mcp;
@@ -13,6 +15,43 @@ public sealed class CompatibilityTools
         string name,
         JsonElement? arguments,
         CancellationToken cancellationToken) => dispatcher.CallAsync(name, arguments, cancellationToken);
+
+    private static async Task<CallToolResult> VisualResultAsync(CompatibilityToolResult result, LocalPaths paths, CancellationToken cancellationToken)
+    {
+        const int maxImageBytes = 2 * 1024 * 1024;
+        const int maxTotalBytes = 6 * 1024 * 1024;
+        var structured = JsonSerializer.SerializeToElement(result, JsonDefaults.Options);
+        var content = new List<ContentBlock> { new TextContentBlock { Text = structured.GetRawText() } };
+        var total = 0;
+        var omitted = 0;
+        if (result.Data.ValueKind == JsonValueKind.Object && result.Data.TryGetProperty("frames", out var frames) && frames.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var frame in frames.EnumerateArray())
+            {
+                if (frame.ValueKind != JsonValueKind.Object || !frame.TryGetProperty("path", out var pathValue) || pathValue.ValueKind != JsonValueKind.String)
+                    continue;
+                var path = pathValue.GetString();
+                if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) { omitted++; continue; }
+                var relative = Path.GetRelativePath(paths.Staging, path);
+                if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                    !string.Equals(Path.GetExtension(relative), ".png", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) { omitted++; continue; }
+                try
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) { omitted++; continue; }
+                    await using var stream = File.OpenRead(path);
+                    if (stream.Length is < 8 or > maxImageBytes || total + stream.Length > maxTotalBytes) { omitted++; continue; }
+                    var bytes = new byte[(int)stream.Length];
+                    await stream.ReadExactlyAsync(bytes, cancellationToken);
+                    if (!bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) { omitted++; continue; }
+                    content.Add(ImageContentBlock.FromBytes(bytes, "image/png"));
+                    total += bytes.Length;
+                }
+                catch (IOException) { omitted++; }
+            }
+        }
+        if (omitted > 0) content.Add(new TextContentBlock { Text = $"{omitted} preview frame(s) could not be included within the response budget. Their local paths remain in the receipt." });
+        return new CallToolResult { IsError = !result.Success, StructuredContent = structured, Content = content };
+    }
 
     [McpServerTool(Name = "manage_markers", Destructive = true)]
     [Description("List, create, update or delete native sequence markers. Uses frame positions and stable Premiere marker IDs; review status and arbitrary hex colors are unavailable.")]
@@ -31,7 +70,7 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> SwapClipMedia(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "swap_clip_media", arguments, ct);
 
     [McpServerTool(Name = "copy_clip_settings", Destructive = true)]
-    [Description("Copy supported static clip settings between clips.")]
+    [Description("Copy explicit static numeric effect parameters between clips with matching unique native components. Requires sourceClipId, targetClipIds, and components[{type,params}].")]
     public static Task<CompatibilityToolResult> CopyClipSettings(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "copy_clip_settings", arguments, ct);
 
     [McpServerTool(Name = "manage_project")]
@@ -44,7 +83,8 @@ public sealed class CompatibilityTools
 
     [McpServerTool(Name = "inspect_timeline", ReadOnly = true)]
     [Description("Render selected timeline frames on demand; images are never sent without this explicit call.")]
-    public static Task<CompatibilityToolResult> InspectTimeline(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "inspect_timeline", arguments, ct);
+    public static async Task<CallToolResult> InspectTimeline(CompatibilityToolDispatcher d, LocalPaths paths, JsonElement? arguments = null, CancellationToken ct = default) =>
+        await VisualResultAsync(await Call(d, "inspect_timeline", arguments, ct), paths, ct);
 
     [McpServerTool(Name = "create_timeline", Destructive = true)]
     [Description("Create a Premiere sequence with Palmier-compatible settings.")]
@@ -59,11 +99,11 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> SetProjectSettings(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "set_project_settings", arguments, ct);
 
     [McpServerTool(Name = "export_project")]
-    [Description("Export the active Premiere sequence using a supported preset.")]
+    [Description("Export an active or identified sequence to an explicit outputPath. Video mode requires presetPath (.epr) and AME; fcpxml mode uses the native converter. Returns a durable receipt.")]
     public static Task<CompatibilityToolResult> ExportProject(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "export_project", arguments, ct);
 
-    [McpServerTool(Name = "manage_exports")]
-    [Description("Inspect, cancel, or reveal export jobs.")]
+    [McpServerTool(Name = "manage_exports", ReadOnly = true)]
+    [Description("List durable Windows export receipts, including output existence and last confirmed status. AME cancellation and progress tracking are unavailable.")]
     public static Task<CompatibilityToolResult> ManageExports(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "manage_exports", arguments, ct);
 
     [McpServerTool(Name = "get_media", ReadOnly = true, Idempotent = true)]
@@ -71,8 +111,9 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> GetMedia(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "get_media", arguments, ct);
 
     [McpServerTool(Name = "inspect_media", ReadOnly = true)]
-    [Description("Inspect explicitly selected media frames or metadata.")]
-    public static Task<CompatibilityToolResult> InspectMedia(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "inspect_media", arguments, ct);
+    [Description("Inspect source metadata and sample PNG frames from an absolute mediaPath or Premiere mediaRef. Optional startSeconds, endSeconds, and maxFrames (1–12).")]
+    public static async Task<CallToolResult> InspectMedia(CompatibilityToolDispatcher d, LocalPaths paths, JsonElement? arguments = null, CancellationToken ct = default) =>
+        await VisualResultAsync(await Call(d, "inspect_media", arguments, ct), paths, ct);
 
     [McpServerTool(Name = "search_media", ReadOnly = true)]
     [Description("Search indexed clip metadata, transcripts, markers, and local visual embeddings.")]
@@ -115,11 +156,11 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> RippleDeleteRanges(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "ripple_delete_ranges", arguments, ct);
 
     [McpServerTool(Name = "set_clip_properties", Destructive = true)]
-    [Description("Update clip timing, transform, opacity, speed, audio, or linking properties.")]
+    [Description("Update supported native clip properties, including name, disabled state, or safe timing changes. Unsupported properties are rejected.")]
     public static Task<CompatibilityToolResult> SetClipProperties(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "set_clip_properties", arguments, ct);
 
     [McpServerTool(Name = "set_keyframes", Destructive = true)]
-    [Description("Create, update, or remove supported clip-property keyframes.")]
+    [Description("Create numeric keyframes on an unanimated Premiere component parameter using clipIds, effectType, paramName, and keyframes[{timeTicks:string,value:number}].")]
     public static Task<CompatibilityToolResult> SetKeyframes(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "set_keyframes", arguments, ct);
 
     [McpServerTool(Name = "apply_layout", Destructive = true)]
@@ -143,11 +184,11 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> ChangeCam(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "change_cam", arguments, ct);
 
     [McpServerTool(Name = "get_multicam", ReadOnly = true)]
-    [Description("Inspect multicamera clips and active angles.")]
+    [Description("List multicamera clip instances detected in the active Premiere sequence. Active-angle details are unavailable.")]
     public static Task<CompatibilityToolResult> GetMulticam(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "get_multicam", arguments, ct);
 
-    [McpServerTool(Name = "get_transcript", ReadOnly = true)]
-    [Description("Return locally indexed transcript words and speakers for a requested range.")]
+    [McpServerTool(Name = "get_transcript")]
+    [Description("Read a Premiere source transcript for mediaRef or clipId. Optionally request native transcription with transcribe:true and a supported language. Project-frame word mapping is unavailable.")]
     public static Task<CompatibilityToolResult> GetTranscript(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "get_transcript", arguments, ct);
 
     [McpServerTool(Name = "remove_words", Destructive = true)]
@@ -159,11 +200,11 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> RemoveSilence(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "remove_silence", arguments, ct);
 
     [McpServerTool(Name = "detect_beats", ReadOnly = true)]
-    [Description("Detect musical beats locally for selected audio.")]
+    [Description("Analyze source audio with local FFmpeg and return transient onset estimates for a mediaRef or absolute mediaPath. Musical beat, downbeat, and BPM prediction are unavailable.")]
     public static Task<CompatibilityToolResult> DetectBeats(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "detect_beats", arguments, ct);
 
     [McpServerTool(Name = "add_texts", Destructive = true)]
-    [Description("Add text graphics to the Premiere timeline.")]
+    [Description("Insert an existing local .mogrt text/graphics template using templatePath, atFrame, videoTrackIndex, and audioTrackIndex. Arbitrary native text creation is unavailable.")]
     public static Task<CompatibilityToolResult> AddTexts(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "add_texts", arguments, ct);
 
     [McpServerTool(Name = "update_text", Destructive = true)]
@@ -175,15 +216,15 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> AddCaptions(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "add_captions", arguments, ct);
 
     [McpServerTool(Name = "apply_color", Destructive = true)]
-    [Description("Apply supported color adjustments to clips.")]
+    [Description("Apply explicit numeric parameters to matching native Lumetri components. Use discover_effects and inspect_color for host component names and parameters.")]
     public static Task<CompatibilityToolResult> ApplyColor(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "apply_color", arguments, ct);
 
     [McpServerTool(Name = "apply_effect", Destructive = true)]
-    [Description("Apply or update a supported Premiere or Palmier effect.")]
+    [Description("Add or remove effects by native Premiere match name, or update numeric parameters on an existing unanimated component. Use discover_effects to list the host's effect names.")]
     public static Task<CompatibilityToolResult> ApplyEffect(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "apply_effect", arguments, ct);
 
     [McpServerTool(Name = "inspect_color", ReadOnly = true)]
-    [Description("Inspect local color statistics for selected frames.")]
+    [Description("Inspect native color effect names and static component parameter values for clipIds; optional effectTypes. Rendered reference-color analysis is unavailable.")]
     public static Task<CompatibilityToolResult> InspectColor(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "inspect_color", arguments, ct);
 
     [McpServerTool(Name = "denoise_audio", Destructive = true)]
@@ -191,23 +232,23 @@ public sealed class CompatibilityTools
     public static Task<CompatibilityToolResult> DenoiseAudio(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "denoise_audio", arguments, ct);
 
     [McpServerTool(Name = "list_models", ReadOnly = true, Idempotent = true)]
-    [Description("List installed local and host-agent generation or transcription models.")]
+    [Description("List models and availability reported by local Ollama and ComfyUI loopback endpoints. ComfyUI generation requires an explicit workflow.")]
     public static Task<CompatibilityToolResult> ListModels(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "list_models", arguments, ct);
 
     [McpServerTool(Name = "generate_video")]
-    [Description("Route video generation through an installed local provider or request a host-agent generation handoff.")]
+    [Description("Submit an explicit local ComfyUI API-format workflow object. Poll with action=status,promptId; retrieve a completed video output with action=fetch,promptId,outputIndex.")]
     public static Task<CompatibilityToolResult> GenerateVideo(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "generate_video", arguments, ct);
 
     [McpServerTool(Name = "generate_image")]
-    [Description("Route image generation through an installed local provider or request a host-agent generation handoff.")]
+    [Description("Submit an explicit local ComfyUI API-format workflow object. Poll with action=status,promptId; retrieve a completed image output with action=fetch,promptId,outputIndex.")]
     public static Task<CompatibilityToolResult> GenerateImage(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "generate_image", arguments, ct);
 
     [McpServerTool(Name = "generate_audio")]
-    [Description("Route audio generation through an installed local provider or request a host-agent generation handoff.")]
+    [Description("Submit an explicit local ComfyUI API-format workflow object. Poll with action=status,promptId; retrieve a completed audio output with action=fetch,promptId,outputIndex.")]
     public static Task<CompatibilityToolResult> GenerateAudio(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "generate_audio", arguments, ct);
 
     [McpServerTool(Name = "upscale_media")]
-    [Description("Upscale staged media using an installed local provider.")]
+    [Description("Submit an explicit local ComfyUI upscaling workflow object. Poll with action=status,promptId; retrieve a completed image or video with action=fetch,promptId,outputIndex.")]
     public static Task<CompatibilityToolResult> UpscaleMedia(CompatibilityToolDispatcher d, JsonElement? arguments = null, CancellationToken ct = default) => Call(d, "upscale_media", arguments, ct);
 
     [McpServerTool(Name = "send_feedback")]

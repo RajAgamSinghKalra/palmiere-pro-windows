@@ -17,20 +17,26 @@ function fixture() {
   };
   const sequenceSize = { width: 1920, height: 1080 };
   let active = null;
+  let cloneCount = 0;
+  const sequences = [];
   const sequence = (name = 'Main', id = 'sequence-1') => ({
     name, guid: { toString: () => id },
     async getSettings() { return settings; },
     async getFrameSize() { return { ...sequenceSize }; },
     createSetSettingsAction: () => action(() => {}),
-    async getProjectItem() { return makeItem(id, name, 1); },
+    async getProjectItem() { return { createSetNameAction: next => action(() => { this.name = next; }) }; },
+    createCloneAction() { return action(() => sequences.push(sequence(`${this.name} Copy`, `clone-${++cloneCount}`))); },
   });
   active = sequence();
+  sequences.push(active);
   let importCounter = 0;
   const project = {
     name: 'Mock', path: 'C:\\Mock.prproj', guid: { toString: () => 'project-1' },
-    async getRootItem() { return root; }, async getSequences() { return [active]; }, async getActiveSequence() { return active; },
+    async getRootItem() { return root; }, async getSequences() { return [...sequences]; }, async getActiveSequence() { return active; },
     async setActiveSequence(value) { active = value; return false; },
-    async createSequence(name) { return sequence(name, `new-${name}`); },
+    async createSequence(name) { const created = sequence(name, `new-${name}`); sequences.push(created); return created; },
+    async save() { return true; },
+    async close(options) { assert.equal(options.prompt, true); assert.equal(options.cancel, true); return true; },
     async importFiles(paths) { for (const path of paths) items.push(makeItem(`added-${++importCounter}`, path.split(/[\\/]/).pop(), 1)); return true; },
     lockedAccess(callback) { callback(); },
     executeTransaction(callback) { const c = { addAction(a) { actions.push(a); } }; const actions = []; callback(c); for (const a of actions) a.apply?.(); return true; },
@@ -42,6 +48,7 @@ function fixture() {
     FolderItem: { cast(item) { return item; } },
     FrameRate: { createWithValue(value) { return { value }; } },
     RectF: function RectF() { return { width: 0, height: 0 }; },
+    CloseProjectOptions: function CloseProjectOptions() { return { setPromptIfDirty(value) { this.prompt = value; return this; }, setShowCancelButton(value) { this.cancel = value; return this; } }; },
   };
   function makeItem(id, name, type = 1) {
     return { type, name, getId: () => id, createSetNameAction(next) { return action(() => { this.name = next; }); }, getParentBin: () => root };
@@ -76,6 +83,13 @@ function fixture() {
   r = await handleProjectTool(f.ppro, 'create_timeline', { name: 'Version 2' });
   assert.equal(r.changed, true);
   assert.equal(r.data.created, true);
+  r = await handleProjectTool(f.ppro, 'create_timeline', { from: 'sequence-1', name: 'Duplicated' });
+  assert.equal(r.changed, true);
+  assert.equal(r.data.timelineId, 'clone-1');
+  assert.equal(r.data.name, 'Duplicated');
+  assert.equal((await handleProjectTool(f.ppro, 'manage_project', { action: 'save' })).success, true);
+  assert.equal((await handleProjectTool(f.ppro, 'manage_project', { action: 'close', projectId: 'other-project' })).errorCode, 'project_not_found');
+  assert.equal((await handleProjectTool(f.ppro, 'manage_project', { action: 'close', projectId: 'project-1' })).success, true);
   r = await handleProjectTool(f.ppro, 'set_project_settings', { fps: 24, width: 1280 });
   assert.equal(r.errorCode, 'invalid_arguments');
   r = await handleProjectTool(f.ppro, 'set_project_settings', { fps: 24, width: 1280, height: 720, aspectRatio: '16:9' });

@@ -39,6 +39,18 @@ builder.Services.AddSingleton<MutationService>();
 builder.Services.AddSingleton<CompatibilityToolDispatcher>();
 builder.Services.AddSingleton<PluginRegistry>();
 builder.Services.AddSingleton<AssetStager>();
+builder.Services.AddSingleton(new MediaAnalysisService());
+builder.Services.AddSingleton(new FrameInspectionService(localPaths));
+builder.Services.AddHttpClient<LocalProviderService>(client =>
+{
+    client.MaxResponseContentBufferSize = 1024 * 1024;
+    client.Timeout = TimeSpan.FromSeconds(2);
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+builder.Services.AddHttpClient<ComfyJobService>(client =>
+{
+    client.MaxResponseContentBufferSize = 16 * 1024 * 1024;
+    client.Timeout = TimeSpan.FromSeconds(5);
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddHttpClient(nameof(AssetStager), client =>
 {
     client.Timeout = TimeSpan.FromMinutes(30);

@@ -48,8 +48,16 @@ async function manageProject(ppro: Premiere, args: Json): Promise<Result> {
     const project = await ppro.Project.createProject(path);
     return { success: true, summary: "Created the Premiere project.", errorCode: null, data: { name: project.name, path: project.path, id: project.guid.toString() }, changed: true };
   }
-  if (action === "close") return failure("Closing projects is unavailable through this adapter because it cannot safely preserve unsaved user work.", "capability_unavailable");
-  return failure("Unknown manage_project action. Supported actions are list, open, create, and close.", "invalid_arguments");
+  if (action === "save" || action === "close") {
+    const project = await ppro.Project.getActiveProject();
+    if (!project) return failure("No active Premiere project.", "no_active_project");
+    const id = project.guid.toString();
+    if (args.projectId !== undefined && args.projectId !== id) return failure("The requested project is not active.", "project_not_found");
+    const saved = action === "save" ? await project.save() : await project.close(new ppro.CloseProjectOptions().setPromptIfDirty(true).setShowCancelButton(true));
+    return saved ? { success: true, summary: action === "save" ? "Saved the active Premiere project." : "Closed the active Premiere project.", errorCode: null, data: { projectId: id }, changed: action === "close" }
+      : failure(action === "save" ? "Premiere rejected the save." : "Premiere cancelled or rejected closing the project.", "project_action_rejected");
+  }
+  return failure("Unknown manage_project action. Supported actions are list, open, create, save, and close.", "invalid_arguments");
 }
 
 async function getMedia(ppro: Premiere, project: Project, args: Json): Promise<Result> {
@@ -105,11 +113,30 @@ async function importMedia(ppro: Premiere, project: Project, args: Json): Promis
 }
 
 async function createTimeline(project: Project, args: Json): Promise<Result> {
-  if (args.from !== undefined) return failure("Duplicating a timeline is unavailable in the pinned Premiere UXP adapter; no timeline was created.", "capability_unavailable");
   const active = await project.getActiveSequence();
   if (args.name !== undefined && typeof args.name !== "string") throw new Error("name must be a string.");
-  const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : `Timeline ${(await project.getSequences()).length + 1}`;
-  const sequence = await project.createSequence(name);
+  const before = await project.getSequences();
+  let sequence: Sequence;
+  if (args.from !== undefined) {
+    const sourceId = text(args.from, "from");
+    const source = before.find(item => item.guid.toString() === sourceId);
+    if (!source) return failure("The source timeline does not exist in the active project.", "not_found");
+    let cloned = false;
+    project.lockedAccess(() => { cloned = project.executeTransaction(compound => compound.addAction(source.createCloneAction()), "Palmier duplicate timeline"); });
+    if (!cloned) return failure("Premiere rejected the timeline clone.", "transaction_rejected");
+    const known = new Set(before.map(item => item.guid.toString()));
+    const created = (await project.getSequences()).filter(item => !known.has(item.guid.toString()));
+    if (created.length !== 1 || !created[0]) return { ...failure("Premiere cloned the timeline but its unique identity could not be resolved. Inspect the project before retrying.", "clone_identity_unverified"), changed: true };
+    sequence = created[0];
+    const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : `${source.name} copy`;
+    const item = await sequence.getProjectItem();
+    let renamed = false;
+    project.lockedAccess(() => { renamed = project.executeTransaction(compound => compound.addAction(item.createSetNameAction(name)), "Palmier name duplicated timeline"); });
+    if (!renamed) return { ...failure("Premiere cloned the timeline but did not rename it.", "rename_failed"), data: { timelineId: sequence.guid.toString(), name: sequence.name, created: true }, changed: true };
+  } else {
+    const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : `Timeline ${before.length + 1}`;
+    sequence = await project.createSequence(name);
+  }
   const activated = await project.setActiveSequence(sequence);
   if (!activated) return { success: false, summary: "Premiere created the timeline but did not activate it.", errorCode: "activation_failed", data: { timelineId: sequence.guid.toString(), name: sequence.name, created: true }, changed: true };
   return { success: true, summary: `Created and activated timeline '${sequence.name}'.`, errorCode: null, data: { timelineId: sequence.guid.toString(), name: sequence.name, previousTimelineId: active?.guid.toString() ?? null }, changed: true };
