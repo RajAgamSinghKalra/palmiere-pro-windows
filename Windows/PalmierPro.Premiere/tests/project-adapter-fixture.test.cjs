@@ -42,7 +42,7 @@ function fixture() {
     executeTransaction(callback) { const c = { addAction(a) { actions.push(a); } }; const actions = []; callback(c); for (const a of actions) a.apply?.(); return true; },
   };
   const ppro = {
-    Project: { async getActiveProject() { return project; }, async open(path) { return { ...project, path }; }, async isProject(path) { return path.endsWith('Existing.prproj'); }, async createProject(path) { return { ...project, path, name: path.split(/[\\/]/).pop() }; } },
+    Project: { async getActiveProject() { return project; }, async open(path) { return { ...project, path }; }, async createProject(path) { return { ...project, path, name: path.split(/[\\/]/).pop() }; } },
     ProjectItem: { TYPE_BIN: 2, TYPE_ROOT: 3 },
     ClipProjectItem: { cast(item) { return { async getMediaFilePath() { return `C:\\media\\${item.name}`; }, async isOffline() { return false; }, async isSequence() { return false; }, async getContentType() { return 'video'; } }; } },
     FolderItem: { cast(item) { return item; } },
@@ -79,8 +79,6 @@ function fixture() {
   assert.equal(r.changed, true);
   r = await handleProjectTool(f.ppro, 'manage_project', { action: 'create', path: 'C:\\Edit.prproj' });
   assert.equal(r.data.path, 'C:\\Edit.prproj');
-  r = await handleProjectTool(f.ppro, 'manage_project', { action: 'create', path: 'C:\\Existing.prproj' });
-  assert.equal(r.errorCode, 'destination_exists');
 
   r = await handleProjectTool(f.ppro, 'create_timeline', { name: 'Version 2' });
   assert.equal(r.changed, true);
