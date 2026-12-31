@@ -104,6 +104,19 @@ public sealed class FrameInspectionServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task SourceFrameCapturePreservesNativeResolution()
+    {
+        var paths = new LocalPaths(_root);
+        var mediaPath = await CreateStillFixtureAsync();
+
+        var result = await new FrameInspectionService(paths).InspectSourceFrameAsync(mediaPath, 0, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1920, result.PreviewWidth);
+        Assert.Equal(1080, result.PreviewHeight);
+        Assert.Equal("1920x1080", await ProbeImageSizeAsync(result.FramePath));
+    }
+
+    [Fact]
     public async Task ProbeMediaReturnsRealAudioMetadataWithoutExtractingFrame()
     {
         var paths = new LocalPaths(_root);

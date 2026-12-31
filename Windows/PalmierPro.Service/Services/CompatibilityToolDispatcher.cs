@@ -94,6 +94,8 @@ public sealed class CompatibilityToolDispatcher
 
         if (tool == "export_project") return await ExportAsync(toolArguments, snapshot.Revision, cancellationToken);
         if (tool == "inspect_timeline") return await InspectTimelineAsync(toolArguments, snapshot.Revision, cancellationToken);
+        if (tool == "capture_frame" && (toolArguments.TryGetProperty("mediaPath", out _) || toolArguments.TryGetProperty("mediaRef", out _) || toolArguments.TryGetProperty("sourceSeconds", out _)))
+            return await CaptureSourceFrameAsync(toolArguments, snapshot.Revision, cancellationToken);
         if (tool == "add_texts" && toolArguments.TryGetProperty("templatePath", out _))
         {
             var templatePath = ReadString(toolArguments, "templatePath");
@@ -416,6 +418,43 @@ public sealed class CompatibilityToolDispatcher
         {
             return new(false, tool, revision, "Media inspection exceeded its two-minute budget.", "inspection_timeout", JsonDefaults.EmptyObject);
         }
+    }
+
+    private async Task<CompatibilityToolResult> CaptureSourceFrameAsync(JsonElement arguments, long revision, CancellationToken cancellationToken)
+    {
+        const string tool = "capture_frame";
+        if (arguments.EnumerateObject().Any(field => field.Name is not ("mediaPath" or "mediaRef" or "sourceSeconds" or "name")))
+            return new(false, tool, revision, "Source capture accepts mediaPath or mediaRef, sourceSeconds, and optional name.", "invalid_arguments", JsonDefaults.EmptyObject);
+        if (arguments.TryGetProperty("mediaPath", out _) == arguments.TryGetProperty("mediaRef", out _))
+            return new(false, tool, revision, "Specify exactly one absolute mediaPath or Premiere mediaRef.", "invalid_arguments", JsonDefaults.EmptyObject);
+        try
+        {
+            var seconds = ReadNumber(arguments, "sourceSeconds", null);
+            if (seconds is null || seconds < 0)
+                return new(false, tool, revision, "sourceSeconds must be a finite non-negative number.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var name = ReadString(arguments, "name") ?? "source-frame";
+            if (arguments.TryGetProperty("name", out _) && (ReadString(arguments, "name") is null || string.IsNullOrWhiteSpace(name) || name.Length > 200))
+                return new(false, tool, revision, "Frame name must be a non-empty string of at most 200 characters.", "invalid_arguments", JsonDefaults.EmptyObject);
+            var path = await ResolveMediaPathAsync(arguments, revision, cancellationToken);
+            var frame = await _frames.InspectSourceFrameAsync(path, seconds.Value, cancellationToken, name);
+            var imported = await _bridge.SendCommandAsync("compatibility.call", revision,
+                new { tool = "import_media", arguments = new { paths = new[] { frame.FramePath } } }, TimeSpan.FromMinutes(2), cancellationToken);
+            if (!imported.Success)
+                return new(false, tool, _context.Snapshot.Revision, "Source frame was extracted, but Premiere could not import it.", "capture_import_failed",
+                    JsonSerializer.SerializeToElement(new { path = frame.FramePath, sourceSeconds = frame.TimestampSeconds }, JsonDefaults.Options));
+            string? mediaRef = ReadString(imported.Payload, "mediaRef");
+            if (string.IsNullOrWhiteSpace(mediaRef) && imported.Payload.TryGetProperty("mediaRefs", out var refs) && refs.ValueKind == JsonValueKind.Array && refs.GetArrayLength() == 1 && refs[0].ValueKind == JsonValueKind.String)
+                mediaRef = refs[0].GetString();
+            if (string.IsNullOrWhiteSpace(mediaRef) && imported.Payload.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array && assets.GetArrayLength() == 1)
+                mediaRef = ReadString(assets[0], "mediaRef");
+            if (string.IsNullOrWhiteSpace(mediaRef))
+                return new(false, tool, _context.Snapshot.Revision, "The source frame was imported, but its unique media reference could not be identified.", "capture_media_identity_unverified", imported.Payload);
+            return new(true, tool, _context.Snapshot.Revision, "Captured and imported a source frame at native resolution.", null,
+                JsonSerializer.SerializeToElement(new { mediaRef, path = frame.FramePath, mimeType = "image/png", width = frame.PreviewWidth, height = frame.PreviewHeight,
+                    capturedFrom = new { mediaPath = frame.MediaPath, sourceSeconds = frame.TimestampSeconds }, import = imported.Payload }, JsonDefaults.Options));
+        }
+        catch (MediaAnalysisException error) { return new(false, tool, revision, error.Message, error.ErrorCode, JsonDefaults.EmptyObject); }
+        catch (FrameInspectionException error) { return new(false, tool, revision, error.Message, error.ErrorCode, JsonDefaults.EmptyObject); }
     }
 
     private async Task<string> ResolveMediaPathAsync(JsonElement arguments, long revision, CancellationToken cancellationToken)

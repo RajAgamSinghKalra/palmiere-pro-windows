@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -61,6 +62,20 @@ public sealed class FrameInspectionService
         string mediaPath,
         double timestampSeconds,
         CancellationToken cancellationToken = default)
+        => await InspectFrameAsync(mediaPath, timestampSeconds, false, "source-frame", cancellationToken);
+
+    public async Task<FrameInspectionResult> InspectSourceFrameAsync(
+        string mediaPath,
+        double timestampSeconds,
+        CancellationToken cancellationToken = default, string name = "source-frame")
+        => await InspectFrameAsync(mediaPath, timestampSeconds, true, name, cancellationToken);
+
+    private async Task<FrameInspectionResult> InspectFrameAsync(
+        string mediaPath,
+        double timestampSeconds,
+        bool nativeResolution,
+        string name,
+        CancellationToken cancellationToken)
     {
         if (!double.IsFinite(timestampSeconds) || timestampSeconds < 0)
             throw new FrameInspectionException("invalid_timestamp", "timestampSeconds must be finite and non-negative.");
@@ -89,32 +104,37 @@ public sealed class FrameInspectionService
         }
 
         var fullPath = metadata.MediaPath;
-        var (previewWidth, previewHeight) = GetPreviewSize(video.Width, video.Height);
+        var (previewWidth, previewHeight) = nativeResolution
+            ? (video.Width ?? 0, video.Height ?? 0)
+            : GetPreviewSize(video.Width, video.Height);
         var frameResult = new FrameInspectionResult(fullPath, duration, timestampSeconds, metadata.FormatName,
             metadata.Streams, previewWidth, previewHeight, string.Empty);
 
-        var framePath = Path.Combine(_paths.Staging, $"{Guid.NewGuid():N}-source-frame.png");
+        var safeName = string.Concat(name.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character)).Trim().TrimEnd('.');
+        if (safeName.Length == 0) safeName = "source-frame";
+        if (safeName.Length > 80) safeName = safeName[..80];
+        var framePath = Path.Combine(_paths.Staging, $"{Guid.NewGuid():N}-{safeName}.png");
         var existedBefore = File.Exists(framePath);
-        var frameArgs = new[]
+        var frameArgs = new List<string>
         {
             "-nostdin", "-hide_banner", "-v", "error", "-ss", timestampSeconds.ToString("0.######", CultureInfo.InvariantCulture),
-            "-i", fullPath, "-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn", "-vf",
-            "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease", "-c:v", "png",
-            "-f", "image2", "-n", framePath
+            "-i", fullPath, "-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn"
         };
+        if (!nativeResolution) frameArgs.AddRange(new[] { "-vf", "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease" });
+        frameArgs.AddRange(new[] { "-c:v", "png", "-f", "image2", "-n", framePath });
         try
         {
             await RunBoundedAsync(_ffmpegPath, frameArgs, cancellationToken);
-            if (!File.Exists(framePath) || new FileInfo(framePath).Length < 8)
+            if (!File.Exists(framePath) || new FileInfo(framePath).Length < 24)
                 throw new FrameInspectionException("frame_missing", "FFmpeg did not create the expected PNG frame.");
-            var signature = new byte[8];
+            var header = new byte[24];
             await using (var stream = File.OpenRead(framePath))
             {
-                var read = await stream.ReadAsync(signature, cancellationToken);
-                if (read != signature.Length || !signature.AsSpan().SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+                await stream.ReadExactlyAsync(header, cancellationToken);
+                if (!header.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) || !header.AsSpan(12, 4).SequenceEqual("IHDR"u8))
                     throw new FrameInspectionException("invalid_frame_output", "FFmpeg output was not a valid PNG file.");
             }
-            return frameResult with { FramePath = framePath };
+            return frameResult with { FramePath = framePath, PreviewWidth = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(16, 4)), PreviewHeight = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(20, 4)) };
         }
         catch
         {
