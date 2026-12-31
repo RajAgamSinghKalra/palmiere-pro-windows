@@ -81,6 +81,17 @@ public sealed class CompatibilityToolDispatcher
                 JsonSerializer.SerializeToElement(snapshot, JsonDefaults.Options));
         }
 
+        if (tool == "manage_project" && ReadString(toolArguments, "action") == "create")
+        {
+            var path = ReadString(toolArguments, "path");
+            if (path is null || !Path.IsPathFullyQualified(path) || !string.Equals(Path.GetExtension(path), ".prproj", StringComparison.OrdinalIgnoreCase))
+                return new(false, tool, snapshot.Revision, "Project destination must be an absolute .prproj file path.", "invalid_arguments", JsonDefaults.EmptyObject);
+            if (File.Exists(path) || Directory.Exists(path))
+                return new(false, tool, snapshot.Revision, "A file or directory already exists at the project destination.", "destination_exists", JsonDefaults.EmptyObject);
+            if (!Directory.Exists(Path.GetDirectoryName(path)))
+                return new(false, tool, snapshot.Revision, "The project destination folder must already exist.", "invalid_arguments", JsonDefaults.EmptyObject);
+        }
+
         if (tool == "export_project") return await ExportAsync(toolArguments, snapshot.Revision, cancellationToken);
         if (tool == "inspect_timeline") return await InspectTimelineAsync(toolArguments, snapshot.Revision, cancellationToken);
         if (tool == "add_texts" && toolArguments.TryGetProperty("templatePath", out _))

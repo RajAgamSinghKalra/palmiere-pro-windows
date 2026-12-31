@@ -44,7 +44,7 @@ async function manageProject(ppro: Premiere, args: Json): Promise<Result> {
   if (action === "create") {
     const path = absoluteWindowsPath(args.path, "path");
     if (!/\.prproj$/i.test(path)) return failure("Project destination must end in .prproj; no project was created.", "invalid_arguments");
-    if (ppro.Project.isProject(path)) return failure("A Premiere project already exists at the destination; refusing to overwrite it.", "destination_exists");
+    if (await ppro.Project.isProject(path)) return failure("A Premiere project already exists at the destination; refusing to overwrite it.", "destination_exists");
     const project = await ppro.Project.createProject(path);
     return { success: true, summary: "Created the Premiere project.", errorCode: null, data: { name: project.name, path: project.path, id: project.guid.toString() }, changed: true };
   }
